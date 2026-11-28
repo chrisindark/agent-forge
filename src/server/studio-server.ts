@@ -38,6 +38,24 @@ import type {
   StudioSchedulerStatus,
 } from "./types.js";
 
+/** Loopback hostnames Studio may be addressed as (IPv4, IPv6, name). */
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
+function isLoopbackHostname(hostname: string): boolean {
+  return LOOPBACK_HOSTNAMES.has(hostname.toLowerCase());
+}
+
+/** An HTTP error whose status is surfaced to the client instead of a 500. */
+class StudioHttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "StudioHttpError";
+  }
+}
+
 export class StudioServer {
   private readonly config: AppConfig;
   private readonly port: number;
@@ -46,6 +64,9 @@ export class StudioServer {
   private readonly fetchImpl?: typeof fetch;
   private readonly ssePollMs: number;
   private readonly eventRetentionDays: number;
+  /** True when bound to a loopback address: requests must be local too. */
+  private readonly localOnly: boolean;
+  private readonly maxBodyBytes: number;
   private readonly tracer: RunTracer;
   private readonly store: SqliteTriageStore;
   private readonly accountStore: GmailAccountStore;
@@ -79,6 +100,8 @@ export class StudioServer {
     this.fetchImpl = opts?.fetchImpl;
     this.ssePollMs = Math.max(10, opts?.ssePollMs ?? 1000);
     this.eventRetentionDays = opts?.eventRetentionDays ?? 0;
+    this.localOnly = isLoopbackHostname(this.host);
+    this.maxBodyBytes = Math.max(1024, opts?.maxBodyBytes ?? 1024 * 1024);
 
     this.tracer = new RunTracer({
       filePath: resolve(this.dataDir, "runs.jsonl"),
@@ -115,9 +138,12 @@ export class StudioServer {
     return new Promise((resolvePromise, reject) => {
       this.server = createServer((req, res) => {
         this.handleRequest(req, res).catch((err) => {
-          console.error("[Studio Server Error]:", err);
+          const status = err instanceof StudioHttpError ? err.status : 500;
+          // Client errors (bad origin, oversized body, malformed JSON) are
+          // expected traffic; only unexpected failures deserve a stack trace.
+          if (status >= 500) console.error("[Studio Server Error]:", err);
           if (!res.headersSent) {
-            res.writeHead(500, { "Content-Type": "application/json" });
+            res.writeHead(status, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
           }
         });
@@ -173,13 +199,20 @@ export class StudioServer {
     const pathname = parsedUrl.pathname;
     const method = req.method ?? "GET";
 
-    // Set standard CORS & security headers
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    // Request hardening runs before any route: reject DNS-rebinding hosts and
+    // cross-site browser requests against this control plane.
+    this.guardRequest(req, parsedUrl, method);
+
+    // Defense-in-depth headers. CORS is deliberately not granted: the embedded
+    // dashboard is same-origin, so no cross-origin caller has any business
+    // reading (or, given mutating routes, sending) these responses.
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
 
     if (method === "OPTIONS") {
-      res.writeHead(204);
+      res.writeHead(204, { Allow: "GET, POST, DELETE, OPTIONS" });
       res.end();
       return;
     }
@@ -604,6 +637,56 @@ export class StudioServer {
     this.sendJson(res, 404, { error: `Not found: ${method} ${pathname}` });
   }
 
+  /**
+   * Local control-plane guard.
+   *
+   * - A loopback-bound server only answers requests addressed to a loopback
+   *   name, which defeats DNS-rebinding attacks (`Host: attacker.example`).
+   * - A browser `Origin` must match the origin the request was addressed to.
+   *   That blocks cross-site forms/fetches from mutating Gmail behind the
+   *   user's back, even though no authentication token exists yet.
+   * - `Sec-Fetch-Site: cross-site` is rejected outright as a second signal.
+   */
+  private guardRequest(req: IncomingMessage, parsedUrl: URL, method: string): void {
+    if (this.localOnly && !isLoopbackHostname(parsedUrl.hostname)) {
+      throw new StudioHttpError(
+        403,
+        `Studio is local-only; requests must target localhost (received "${parsedUrl.hostname}").`,
+      );
+    }
+
+    // Safe navigations (GET/HEAD) may legitimately originate elsewhere — the
+    // Google OAuth callback is one — so only mutating methods are checked. The
+    // OAuth callback is additionally protected by its single-use `state`.
+    const fetchSite = req.headers["sec-fetch-site"];
+    if (fetchSite === "cross-site" && method !== "GET" && method !== "HEAD") {
+      throw new StudioHttpError(403, "Cross-site requests are not allowed.");
+    }
+
+    const origin = req.headers.origin;
+    if (origin === undefined) return;
+    if (origin === "null") {
+      throw new StudioHttpError(403, "Origin \"null\" is not allowed.");
+    }
+
+    let originUrl: URL;
+    try {
+      originUrl = new URL(origin);
+    } catch {
+      throw new StudioHttpError(403, `Malformed Origin header: ${origin}`);
+    }
+
+    const sameOrigin =
+      originUrl.host === parsedUrl.host &&
+      (originUrl.protocol === "http:" || originUrl.protocol === "https:");
+    if (!sameOrigin) {
+      throw new StudioHttpError(
+        403,
+        `Cross-origin request from ${originUrl.origin} to ${parsedUrl.origin} is not allowed.`,
+      );
+    }
+  }
+
   private sendJson(res: ServerResponse, status: number, data: unknown): void {
     res.writeHead(status, { "Content-Type": "application/json" });
     res.end(JSON.stringify(data));
@@ -898,13 +981,33 @@ export class StudioServer {
     }
   }
 
+  /**
+   * Reads a JSON request body with a hard byte cap. Oversized payloads are
+   * discarded as they arrive (keeping memory bounded) and answered with 413.
+   */
   private async readJsonBody(req: IncomingMessage): Promise<unknown> {
     return new Promise((resolvePromise, reject) => {
       let body = "";
-      req.on("data", (chunk) => {
+      let received = 0;
+      let tooLarge = false;
+
+      req.on("data", (chunk: Buffer | string) => {
+        if (tooLarge) return;
+        received += typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.length;
+        if (received > this.maxBodyBytes) {
+          tooLarge = true;
+          body = "";
+          return;
+        }
         body += chunk;
       });
       req.on("end", () => {
+        if (tooLarge) {
+          reject(
+            new StudioHttpError(413, `Request body exceeds the ${this.maxBodyBytes} byte limit.`),
+          );
+          return;
+        }
         if (!body.trim()) {
           resolvePromise({});
           return;
@@ -912,7 +1015,12 @@ export class StudioServer {
         try {
           resolvePromise(JSON.parse(body));
         } catch (err) {
-          reject(new Error(`Malformed JSON body: ${err instanceof Error ? err.message : String(err)}`));
+          reject(
+            new StudioHttpError(
+              400,
+              `Malformed JSON body: ${err instanceof Error ? err.message : String(err)}`,
+            ),
+          );
         }
       });
       req.on("error", reject);
@@ -1109,7 +1217,7 @@ export class StudioServer {
       <p style="color:#94a3b8;font-size:14px">You can close this window and return to Agent Forge Studio.</p>
       <script>
         if (window.opener) {
-          window.opener.postMessage(${payloadJson}, "*");
+          window.opener.postMessage(${payloadJson}, window.location.origin);
           setTimeout(() => window.close(), 1200);
         }
       </script>

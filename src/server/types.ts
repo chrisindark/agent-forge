@@ -22,6 +22,11 @@ export interface StudioServerOptions {
    * Disabled (0/undefined) by default — history is kept until pruned.
    */
   eventRetentionDays?: number;
+  /**
+   * Maximum accepted JSON request body size in bytes (default 1 MiB, floor
+   * 1 KiB). Larger bodies are rejected with `413 Payload Too Large`.
+   */
+  maxBodyBytes?: number;
 }
 
 export interface StudioStatusResponse {

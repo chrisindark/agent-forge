@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { request } from "node:http";
 import { StudioServer } from "../src/server/studio-server.js";
 import { loadConfig } from "../src/core/config.js";
 import { EventPublisher } from "../src/core/tracing/events.js";
@@ -499,6 +500,140 @@ describe("Slice 5 — Studio event history & SSE stream", () => {
     const after = await fetch(`${serverUrl}/api/triage/orphans?tenant=personal&olderThanHours=6`);
     const afterData = (await after.json()) as any;
     expect(afterData.runs).toEqual([]);
+  });
+});
+
+describe("Studio request hardening", () => {
+  let server: StudioServer;
+  let port: number;
+  let dataDir: string;
+
+  /** Raw HTTP request so tests can set hop-by-hop headers (Host/Origin). */
+  function rawRequest(opts: {
+    method?: string;
+    path: string;
+    headers?: Record<string, string>;
+    body?: string;
+  }): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; text: string }> {
+    return new Promise((resolvePromise, reject) => {
+      const req = request(
+        {
+          host: "127.0.0.1",
+          port,
+          method: opts.method ?? "GET",
+          path: opts.path,
+          headers: opts.headers,
+        },
+        (res) => {
+          let text = "";
+          res.setEncoding("utf8");
+          res.on("data", (c: string) => {
+            text += c;
+          });
+          res.on("end", () =>
+            resolvePromise({ status: res.statusCode ?? 0, headers: res.headers, text }),
+          );
+        },
+      );
+      req.on("error", reject);
+      if (opts.body !== undefined) req.write(opts.body);
+      req.end();
+    });
+  }
+
+  beforeAll(async () => {
+    dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-guard-"));
+    const testConfig = loadConfig({
+      GATEWAY_API_KEY: "test-gateway-key",
+      GATEWAY_URL: "http://localhost:8000",
+    });
+    server = new StudioServer({
+      port: 3835,
+      config: testConfig,
+      dataDir,
+      maxBodyBytes: 1024,
+    });
+    const info = await server.start();
+    port = info.port;
+  });
+
+  afterAll(async () => {
+    await server.stop();
+    const { rmSync } = await import("node:fs");
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it("rejects cross-origin browser requests to mutating routes", async () => {
+    const res = await rawRequest({
+      method: "POST",
+      path: "/api/triage/approve",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://evil.example",
+      },
+      body: JSON.stringify({ tenantId: "personal", messageId: "m-1" }),
+    });
+    expect(res.status).toBe(403);
+    expect(res.text).toContain("Cross-origin");
+
+    // Browser fetch metadata is honoured as an independent signal.
+    const crossSite = await rawRequest({
+      method: "POST",
+      path: "/api/scheduler/stop",
+      headers: { "Sec-Fetch-Site": "cross-site" },
+    });
+    expect(crossSite.status).toBe(403);
+    expect(crossSite.text).toContain("Cross-site");
+  });
+
+  it("rejects DNS-rebinding requests whose Host is not loopback", async () => {
+    const res = await rawRequest({
+      path: "/api/triage/stats?tenant=personal",
+      headers: { Host: "attacker.example" },
+    });
+    expect(res.status).toBe(403);
+    expect(res.text).toContain("local-only");
+  });
+
+  it("accepts same-origin requests and never grants wildcard CORS", async () => {
+    const res = await rawRequest({
+      path: "/api/triage/stats?tenant=personal",
+      headers: { Origin: `http://127.0.0.1:${port}` },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers["access-control-allow-origin"]).toBeUndefined();
+    expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    expect(res.headers["x-frame-options"]).toBe("DENY");
+  });
+
+  it("caps request body size with 413 and rejects malformed JSON with 400", async () => {
+    const oversized = await rawRequest({
+      method: "POST",
+      path: "/api/scheduler/start",
+      headers: { "Content-Type": "application/json" },
+      body: "x".repeat(4096),
+    });
+    expect(oversized.status).toBe(413);
+    expect(oversized.text).toContain("byte limit");
+
+    const malformed = await rawRequest({
+      method: "POST",
+      path: "/api/scheduler/start",
+      headers: { "Content-Type": "application/json" },
+      body: "{not-json",
+    });
+    expect(malformed.status).toBe(400);
+    expect(malformed.text).toContain("Malformed JSON");
+  });
+
+  it("answers preflight OPTIONS without echoing a permissive origin", async () => {
+    const res = await rawRequest({
+      method: "OPTIONS",
+      path: "/api/status",
+      headers: { Origin: `http://127.0.0.1:${port}`, "Access-Control-Request-Method": "POST" },
+    });
+    expect(res.status).toBe(204);
+    expect(res.headers["access-control-allow-origin"]).toBeUndefined();
   });
 });
 

@@ -111,11 +111,24 @@ loops, because unexpectedly *tight* rules (not just wide ones) constrain you.
 
 ## Studio control plane
 
-`npm run studio` starts an **unauthenticated, local-only** HTTP server that can
-trigger runs, approve mutations, and control the scheduler. It has no request
-authentication, a permissive CORS policy, and no body-size limits. Bind it to
-localhost, never expose it publicly, and put a reverse proxy with auth in front
-of it if it must be reachable from another host.
+`npm run studio` starts a **local-only** HTTP server that can trigger runs,
+approve mutations, and control the scheduler. Transport protections (see
+`guardRequest` in `src/server/studio-server.ts`):
+
+- When bound to a loopback address, requests whose `Host` is not a loopback
+  name are rejected (`403`) — this defeats DNS rebinding.
+- A browser `Origin` must match the origin the request was addressed to, so a
+  page on another site cannot POST to the control plane. `Sec-Fetch-Site:
+  cross-site` is rejected on mutating methods. No CORS headers are emitted, so
+  cross-origin callers cannot read responses either.
+- JSON bodies are capped (`StudioServerOptions.maxBodyBytes`, 1 MiB default;
+  `413` beyond it) and malformed JSON returns `400`.
+- Responses set `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, and `Cross-Origin-Resource-Policy: same-origin`.
+
+There is still **no authentication**: any local process that can reach the port
+can drive the control plane. Keep it bound to localhost, and put a reverse proxy
+with auth in front of it if it must be reachable from another host.
 
 ## Not yet (honest list)
 
@@ -123,7 +136,8 @@ of it if it must be reachable from another host.
 - Structured secret redaction in run records/JSONL event payloads — run records
   are now persisted (`data/runs.jsonl`); `llm.call` events drop prompt-bearing
   fields, but no general redaction pass exists.
-- Studio authentication, CORS allowlisting, and request body limits.
+- Studio authentication (transport-level guards and body limits exist; any
+  local process can still reach the port).
 - Encryption of Gmail OAuth refresh tokens at rest (plaintext JSON under
   `data/`).
 - Circuit breaker (open question; see ROADMAP).
