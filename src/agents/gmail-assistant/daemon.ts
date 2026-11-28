@@ -12,8 +12,10 @@
  */
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
+import type { AgentEventSink } from "../../core/tracing/events.js";
 import type { GmailAssistantAgent } from "./agent.js";
 import type { CleanupRunReport, InboxCleanupOptions } from "./cleanup-runner.js";
+import type { GmailRunOptions } from "./types.js";
 import type { TriageStore } from "./storage/types.js";
 
 export type DaemonState = "idle" | "running" | "sleeping" | "stopping" | "stopped";
@@ -59,6 +61,12 @@ export interface DaemonOptions {
   onError?: (error: Error, iteration: number) => void;
   /** Callback fired whenever daemon state transitions. */
   onStatusChange?: (status: DaemonStatus) => void;
+  /**
+   * Sinks that receive the `AgentEvent` envelope stream of every iteration
+   * (e.g. `createStoreEventSink(store)` and `stderrNdjsonSink()`). Diagnostics
+   * only: a throwing sink is skipped and never fails the run.
+   */
+  eventSinks?: readonly AgentEventSink[];
 }
 
 export interface DaemonStatus {
@@ -139,6 +147,7 @@ export class DaemonRunner {
   private readonly maxConsecutiveErrors: number;
   private readonly backoffOnErrorMs: number;
   private readonly singleInstanceLock: boolean;
+  private readonly eventSinks: readonly AgentEventSink[];
 
   constructor(
     private readonly agent: GmailAssistantAgent,
@@ -160,6 +169,7 @@ export class DaemonRunner {
     this.maxConsecutiveErrors = options.maxConsecutiveErrors ?? 5;
     this.backoffOnErrorMs = options.backoffOnErrorMs ?? 30_000;
     this.singleInstanceLock = options.singleInstanceLock ?? true;
+    this.eventSinks = options.eventSinks ?? [];
 
     this.lockPath = resolve(this.dataDir, "tenants", this.tenantId, "daemon.lock");
   }
@@ -376,10 +386,13 @@ export class DaemonRunner {
       maxRpm: this.maxRpm,
     };
 
+    const runOpts: GmailRunOptions = { signal: this.activeAbortController.signal };
+    if (this.eventSinks.length > 0) {
+      runOpts.onAgentEvent = this.publishAgentEvent;
+    }
+
     try {
-      const report = await this.agent.cleanupInbox(cleanupOpts, {
-        signal: this.activeAbortController.signal,
-      });
+      const report = await this.agent.cleanupInbox(cleanupOpts, runOpts);
 
       this.lastRunDurationMs = Date.now() - startedTime;
       this.lastRunProcessed = report.totalProcessed;
@@ -411,6 +424,17 @@ export class DaemonRunner {
       this.activeAbortController = undefined;
     }
   }
+
+  /** Fans one iteration event out to every configured sink, never throwing. */
+  private readonly publishAgentEvent = (event: Parameters<AgentEventSink>[0]): void => {
+    for (const sink of this.eventSinks) {
+      try {
+        sink(event);
+      } catch {
+        // Diagnostics only: one bad sink must not abort triage.
+      }
+    }
+  };
 
   private cancellableSleep(ms: number): Promise<void> {
     return new Promise((resolve) => {

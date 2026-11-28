@@ -58,6 +58,11 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   `stop()` now aborts **and awaits** an in-flight manual `runOnce()` as well as
   the polling loop before releasing the tenant lock, and `start()` is refused
   while a manual iteration owns the runner.
+- **Daemon event sinks** — the previously parsed-but-inert `daemon --events=`
+  flag now works: `DaemonOptions.eventSinks` receives each iteration's
+  `AgentEvent` envelope stream, and the CLI builds them from `sqlite`
+  (`run_events`, default), `stderr` (NDJSON), or `off`. Sink failures are
+  isolated and never abort a run.
 - **Lint & format** — flat ESLint config (`eslint.config.js`) over every
   TypeScript file with Prettier (`eslint-config-prettier`) driving style from
   `.prettierrc.json` / `.prettierignore`; `npm run lint`, `lint:fix`, `format`,
@@ -71,7 +76,7 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 
 ### Changed
 
-- Hermetic suite grew from 44 tests in 7 files to **264 tests in 20 files**.
+- Hermetic suite grew from 44 tests in 7 files to **265 tests in 20 files**.
 - `npm run check` is now the documented aggregate gate
   (`typecheck && test && build && docs:check`).
 

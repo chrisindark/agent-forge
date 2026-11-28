@@ -37,7 +37,11 @@ import "dotenv/config";
 import { resolve } from "node:path";
 import { loadConfig } from "../src/core/config.js";
 import { createGmailAssistantAgent } from "../src/agents/gmail-assistant/agent.js";
-import { SqliteTriageStore } from "../src/agents/gmail-assistant/storage/sqlite-store.js";
+import {
+  SqliteTriageStore,
+  createStoreEventSink,
+} from "../src/agents/gmail-assistant/storage/sqlite-store.js";
+import { stderrNdjsonSink, type AgentEventSink } from "../src/core/tracing/events.js";
 import {
   GmailAccountStore,
   resolveAndVerifyGmailAccount,
@@ -202,6 +206,11 @@ async function main(): Promise<void> {
 
   const store = new SqliteTriageStore({ dataDir });
 
+  // --events selects where each iteration's AgentEvent envelope stream goes.
+  const eventSinks: AgentEventSink[] = [];
+  if (opts.events.includes("sqlite")) eventSinks.push(createStoreEventSink(store));
+  if (opts.events.includes("stderr")) eventSinks.push(stderrNdjsonSink());
+
   const agent = createGmailAssistantAgent({ config, gmailClient: client });
   const accountDisplay = creds.emailAddress ? `${creds.emailAddress} (id: ${tenantId})` : tenantId;
 
@@ -223,6 +232,7 @@ async function main(): Promise<void> {
     `  Mark Read:      ${opts.markRead ? "ENABLED (remove UNREAD for safe non-actionables)" : "DISABLED"}`,
   );
   console.log(`  Query:          "${opts.query}"`);
+  console.log(`  Events:         ${opts.events.length > 0 ? opts.events.join(", ") : "off"}`);
   console.log(`  PID:            ${process.pid}`);
   console.log("==================================================================\n");
 
@@ -239,6 +249,7 @@ async function main(): Promise<void> {
     maxRpm: opts.rpm,
     store,
     dataDir,
+    eventSinks,
     onRunStart: ({ runId, iteration, startedAt }) => {
       console.log(`[daemon] Starting cycle #${iteration} (${runId}) at ${startedAt}...`);
     },

@@ -1045,6 +1045,12 @@ a manual iteration owns the runner, and `stop(timeoutMs)` aborts the in-flight
 iteration — polling loop or manual `runOnce()` — and awaits its settlement (up to
 the timeout) before releasing the tenant lockfile.
 
+Each iteration's `AgentEvent` envelope stream is fanned out to
+`DaemonOptions.eventSinks` (diagnostics only — a throwing sink is skipped, never
+fatal). `scripts/daemon.ts --events=<sqlite|stderr|off>` builds those sinks, so the
+daemon persists run events to the tenant `run_events` table by default, exactly
+like `scripts/cleanup-inbox.ts`.
+
 ```ts
 export type DaemonState = "idle" | "running" | "sleeping" | "stopping" | "stopped";
 
@@ -1069,6 +1075,7 @@ export interface DaemonOptions {
   onRunComplete?: (report: CleanupRunReport, iteration: number) => void;
   onError?: (error: Error, iteration: number) => void;
   onStatusChange?: (status: DaemonStatus) => void;
+  eventSinks?: readonly AgentEventSink[];  // per-iteration AgentEvent fan-out
 }
 
 export interface DaemonStatus {

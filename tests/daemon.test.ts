@@ -10,6 +10,7 @@ import {
 } from "../src/agents/gmail-assistant/daemon.js";
 import type { GmailAssistantAgent } from "../src/agents/gmail-assistant/agent.js";
 import type { CleanupRunReport } from "../src/agents/gmail-assistant/cleanup-runner.js";
+import { EventPublisher, type AgentEvent } from "../src/core/tracing/events.js";
 import { emptyUsage } from "../src/core/types.js";
 
 describe("Gmail Assistant DaemonRunner (Phase 8B)", () => {
@@ -143,6 +144,37 @@ describe("Gmail Assistant DaemonRunner (Phase 8B)", () => {
     expect(status.failedRuns).toBe(1);
     expect(status.consecutiveErrors).toBe(1);
     expect(status.lastError).toContain("Rate limit exceeded 429");
+  });
+
+  it("forwards iteration events to configured sinks and skips a failing sink", async () => {
+    const received: AgentEvent[] = [];
+    const event = new EventPublisher({
+      runId: "events-run",
+      source: "gmail",
+      tenantId: "events-tenant",
+    }).info("run.started");
+
+    const base = mockCleanupInbox.getMockImplementation()!;
+    mockCleanupInbox.mockImplementationOnce(async (opts?: any, runOpts?: any) => {
+      runOpts?.onAgentEvent?.(event);
+      return base(opts);
+    });
+
+    const daemon = new DaemonRunner(mockAgent, {
+      dataDir: tempDir,
+      tenantId: "events-tenant",
+      eventSinks: [
+        () => {
+          throw new Error("sink exploded");
+        },
+        (e) => received.push(e),
+      ],
+    });
+
+    const report = await daemon.runOnce();
+
+    expect(report.ok).toBe(true);
+    expect(received).toEqual([event]);
   });
 
   it("refuses to overlap iterations while a manual run is in flight", async () => {
