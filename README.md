@@ -31,13 +31,22 @@ Guiding principles:
 - **Deterministic tool boundaries, probabilistic reasoning.** Tool schemas and
   outputs are strictly typed; the model's tool choice is what we evaluate.
 
+## Core capabilities
+
+- **Tool registry and schema derivation:** Type-safe tool definitions (`defineTool`) with OpenAI parameter schema generation.
+- **Never-throwing tool execution:** Bounded tool execution returning structured `ToolOutcome` objects without throwing.
+- **OpenAI-compatible LLM client:** Chat completion transport with effective-model read-back, request ID minting (`af-<uuid>`), and gateway metadata capture.
+- **Agent reasoning loop:** Multi-turn tool execution loop with priority stop conditions (final answer, abort, token budget, max steps).
+- **Gateway client transport:** HTTP transport adapter for Echo Gate with API key injection, retry handling, and typed error taxonomy.
+- **Environment configuration validation:** Strict Zod schema validating and aggregating environment configuration.
+
 ## Quickstart
 
 ```bash
 npm install
 
 cp .env.example .env        # then set GATEWAY_API_KEY
-npm test                    # 44 hermetic tests — no gateway needed
+npm test                    # hermetic tests — no gateway needed
 npm run smoke               # live single-turn probe; needs a running gateway
 ```
 
@@ -75,6 +84,7 @@ examples/          runnable examples (in progress)
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | How to change this repo |
 | [AGENTS.md](./AGENTS.md) | Working rules for AI coding agents in this repo |
 | [CHANGELOG.md](./CHANGELOG.md) | Notable changes per version |
+| [docs/visual-architecture-guide.md](./docs/visual-architecture-guide.md) | Visual flowcharts, diagrams, and mental model guide |
 | [docs/getting-started.md](./docs/getting-started.md) | Install → configure → first run |
 | [docs/concepts.md](./docs/concepts.md) | Runs, steps, tools, budgets, stop conditions |
 | [docs/authentication.md](./docs/authentication.md) | API keys, tenants, RLS, identity gotchas |

@@ -3,7 +3,7 @@
 Describes the system as it exists today (M0 + M1), consolidated from the
 original `SPEC.md` and `PLANS.md` (2026-10-20; see
 [Document provenance](#document-provenance)). For scope/sequencing see
-[ROADMAP.md](./ROADMAP.md).
+[ROADMAP.md](./ROADMAP.md). For visual diagrams, flowcharts, and a non-technical mental model, see the [Visual Architecture Guide](./docs/visual-architecture-guide.md).
 
 ## Layer model
 

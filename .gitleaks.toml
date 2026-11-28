@@ -1,0 +1,19 @@
+# Gitleaks configuration for Agent Forge
+title = "agent-forge gitleaks configuration"
+
+[allowlist]
+description = "Allowlist for hermetic test mocks, fixtures, and documentation examples"
+paths = [
+  '''^coverage/''',
+  '''^dist/''',
+  '''^tests/''',
+  '''^\.env\.example$''',
+  '''^docs/'''
+]
+regexes = [
+  '''eg_test''',
+  '''test-gateway-key''',
+  '''mock-token''',
+  '''mock-access-token''',
+  '''mock-refresh-token'''
+]

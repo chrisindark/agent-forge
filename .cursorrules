@@ -1,0 +1,12 @@
+# Agent Forge Cursor Rules
+
+Always adhere strictly to AGENTS.md (@AGENTS.md) for non-negotiable invariants, architecture rules, and verification standards.
+
+## Core Directives
+1. **Verification**: Always run `npm run typecheck && npm test && npm run build && npm run docs:check` before claiming completion. Tests must remain hermetic.
+2. **Strict ESM**: Relative imports in TypeScript sources MUST end in `.js` (ADR 0001).
+3. **Core Purity**: `src/core/` must remain provider- and gateway-agnostic.
+4. **Tools Never Throw**: `ToolExecutor.run` returns structured `ToolOutcome` objects and never throws (ADR 0003).
+5. **Anti-Hallucination Guardrails**: Consult `docs/limitations.md` for deferred features and known gaps.
+6. **Task Workflows**: Activate relevant skills in `.agents/skills/<name>/SKILL.md` before starting tasks.
+7. **Scope Discipline**: Work sequentially on active items in `PRIORITIES.md`.

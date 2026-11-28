@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "description": "Canonical registry of documented Agent Forge capabilities and their evidence. Source of truth for `npm run docs:check`; every documented capability must point to a real test file and an exported symbol.",
+  "capabilities": [
+    {
+      "id": "tool-registry",
+      "readmeCapability": "Tool registry and schema derivation:",
+      "doc": "README.md",
+      "claim": "Type-safe tool definitions (`defineTool`) with OpenAI parameter schema generation.",
+      "source": "src/core/tools/registry.ts",
+      "export": "ToolRegistry",
+      "test": "tests/registry.test.ts",
+      "testNeedle": "ToolRegistry"
+    },
+    {
+      "id": "tool-executor",
+      "readmeCapability": "Never-throwing tool execution:",
+      "doc": "README.md",
+      "claim": "Bounded tool execution returning structured `ToolOutcome` objects without throwing.",
+      "source": "src/core/tools/executor.ts",
+      "export": "ToolExecutor",
+      "test": "tests/executor.test.ts",
+      "testNeedle": "ToolExecutor"
+    },
+    {
+      "id": "llm-client",
+      "readmeCapability": "OpenAI-compatible LLM client:",
+      "doc": "README.md",
+      "claim": "Chat completion transport with effective-model read-back, request ID minting (`af-<uuid>`), and gateway metadata capture.",
+      "source": "src/core/llm-client.ts",
+      "export": "LlmClient",
+      "test": "tests/llm-client.test.ts",
+      "testNeedle": "LlmClient"
+    },
+    {
+      "id": "agent-loop",
+      "readmeCapability": "Agent reasoning loop:",
+      "doc": "README.md",
+      "claim": "Multi-turn tool execution loop with priority stop conditions (final answer, abort, token budget, max steps).",
+      "source": "src/core/agent-loop.ts",
+      "export": "runAgent",
+      "test": "tests/agent-loop.test.ts",
+      "testNeedle": "runAgent"
+    },
+    {
+      "id": "gateway-client",
+      "readmeCapability": "Gateway client transport:",
+      "doc": "README.md",
+      "claim": "HTTP transport adapter for Echo Gate with API key injection, retry handling, and typed error taxonomy.",
+      "source": "src/core/gateway/gateway-client.ts",
+      "export": "GatewayClient",
+      "test": "tests/health.test.ts",
+      "testNeedle": "GatewayClient"
+    },
+    {
+      "id": "config-validation",
+      "readmeCapability": "Environment configuration validation:",
+      "doc": "README.md",
+      "claim": "Strict Zod schema validating and aggregating environment configuration.",
+      "source": "src/core/config.ts",
+      "export": "loadConfig",
+      "test": "tests/config.test.ts",
+      "testNeedle": "loadConfig"
+    }
+  ]
+}

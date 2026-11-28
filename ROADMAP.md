@@ -11,13 +11,15 @@ for shipped milestones lives in [CHANGELOG.md](./CHANGELOG.md).
 | --- | --- | --- |
 | **M0** — scaffold | TS config, env loading (zod), `ToolRegistry`/`ToolExecutor`, `GatewayClient`, `gateway_health` tool, hermetic smoke tests | ✅ Complete (2026-10-18) |
 | **M1** — LLM client + loop | `LlmClient` (per-call `X-Request-ID`, effective-model read-back, `cache_info`/`X-Cache` capture, no streaming), `runAgent` loop, Echo Ops agent definition, live round-trip verification via Groq | ✅ Complete (2026-10-18) |
-| **M2** — full toolset | Registry + executor at scale; complete read-only Echo Ops tool catalog (table below) | ⬜ Next |
-| **M3** — run tracing + CLI | Run tracer (capture `cache_info`/usage/cost), JSONL run records, `X-Request-ID` correlation plumbing, `echo-ops "why was request <hash> slow?"` CLI | ⬜ Planned |
+| **Gmail Assistant** (Phases 1–7) | Factory skeleton, OAuth2 client, classification schema (Ollama/Qwen), Gmail tools (`list_emails`, `get_email`, `list_labels`, `create_label`, `apply_label`), batch triage workflow, Phase 6 inbox safety policy, Phase 7 SQLite deduplication (`< 0.1ms`), tenant isolation, checkpoint resumption, and CLI runner (`scripts/cleanup-inbox.ts`) | ✅ Complete (2026-11-11) |
+| **M2** — full toolset | Registry + executor at scale; complete read-only Echo Ops diagnostic catalog (table below) | ⬜ Planned |
+| **M3** — run tracing + storage | RunTracer (capture `cache_info`/usage/cost), JSONL run records, `X-Request-ID` correlation plumbing, CLI inspection tool (`scripts/inspect-runs.ts`), tenant-isolated SQLite store | ✅ Complete (2026-11-11) |
 | **M4** — evals + CI | Trajectory assertions, recorded fixtures in CI, separate live-smoke job | ⬜ Planned |
 | **M5** — hardening | Budget/max-step guards, 429/402 handling, prompt-injection review, mutation budget + approval gate (v2 tools) | ⬜ Planned |
+| **M6** — control plane + web studio | Embedded Studio Server (`src/server/studio-server.ts`, `npm run studio`), visual dashboard, interactive triage runner, trace observability | 🟨 Studio Shipped (Scheduler/Approval remaining) |
 
-Current verification baseline: `npm run typecheck` clean, **44 tests passing**
-across 7 hermetic files, `npm run build` emits `dist/` (ESM + declarations).
+Current verification baseline: `npm run typecheck` clean, **123 tests passing**
+across 12 hermetic files, `npm run build` emits `dist/` (ESM + declarations).
 
 ## M2 tool catalog (originally SPEC §9)
 
@@ -40,6 +42,14 @@ across 7 hermetic files, `npm run build` emits `dist/` (ESM + declarations).
 - **No exact-text assertions** — Groq is non-deterministic.
 - **CI uses recorded fixtures; a separate job runs a live smoke test** against
   the gateway. Keeps CI hermetic while still catching integration drift.
+
+## M6 unified control plane & web studio (ADR 0004)
+
+- **Unified agent dashboard:** Visual management interface to discover, initialize, and trigger registered agents (Echo Ops, Gmail Assistant, future agents).
+- **Observability & trace viewer:** Interactive timeline of agent reasoning steps, tool invocations, token accounting, per-call latency, and gateway cache efficiency.
+- **Scheduling & background runners:** Scheduled cron/interval triggers for automated processing runs (e.g. periodic Gmail batch processing).
+- **Human-in-the-loop approval console:** Review and approve proposed mutating actions (labels, archive candidates, API key changes) before execution.
+- **Tenant management & isolation:** Multi-account segregation with dedicated audit stores and isolated credentials.
 
 ## v2 mutating toolset (gated)
 
