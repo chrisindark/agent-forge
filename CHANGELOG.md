@@ -40,9 +40,13 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 - **M6** — embedded Studio server and dashboard (`npm run studio`): triage
   runs, approval console, scheduler start/stop, event stream, run/trace
   inspection, and orphan detection/reaping. Optional shared-token
-authentication (`STUDIO_AUTH_TOKEN`): bearer header or `studio_token` cookie,
+  authentication (`STUDIO_AUTH_TOKEN`): bearer header or `studio_token` cookie,
   constant-time comparison, `401` + `WWW-Authenticate` on failure, with only
-  the static shell and OAuth callback unauthenticated.
+  the static shell and OAuth callback unauthenticated. The approve console
+  applies its Gmail mutation through the shared `apply_label` tool and
+  `ToolExecutor` — one-mutation budget, `TOOL_TIMEOUT_MS`, structured error
+  `code`s in the response, and a gate that re-reads the record so a concurrent
+  second approval returns `409` instead of writing twice.
 - **Operations & tooling** — continuous `DaemonRunner` with lockfile and
   exponential backoff (`npm run daemon`), gitleaks/coverage/doc-capability CI
   gates, `npm run docs:check`, and agent skills under `.agents/skills/`.

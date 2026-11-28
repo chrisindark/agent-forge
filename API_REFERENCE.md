@@ -1162,7 +1162,7 @@ runs are visible. `POST /api/cleanup/run` persists events via
 | `GET /api/events/stream?tenant=<id>&runId=<id>` | **Server-Sent Events** live tail of persisted events. Starts at "now" (history is served by the endpoint above); each message is `event: agent-event` with the full `AgentEvent` envelope as JSON data. Streams keep alive with `: ping` comments; filtered to one run with `runId`. |
 | `GET /api/triage/orphans?tenant=<id>&olderThanHours=<n>` | Runs stuck in `running` status whose `started_at` predates the cutoff (default 6h). Read-only detection. |
 | `POST /api/triage/orphans/reap` | Body `{ tenantId?, olderThanHours? }` — marks stale `running` runs as `failed` (`errorKind: "orphaned"`) and returns them in their new state. Idempotent per cutoff. |
-| `POST /api/triage/approve` | Body `{ tenantId?, messageId }` — approves a dry-run triage action, applying proposed labels and archiving directly to Gmail. |
+| `POST /api/triage/approve` | Body `{ tenantId?, messageId }` — approves a dry-run triage action, applying proposed labels and archiving to Gmail through the `apply_label` tool (so `TOOL_TIMEOUT_MS`, a one-mutation budget, and a re-checked approval gate apply). 409 when the record is no longer `dry_run`, 504 on tool timeout, 500 with a structured `code` on tool failure. |
 | `GET /api/scheduler` | Returns current background autonomous scheduler status (`running`, `intervalMinutes`, `nextRunAt`, `lastReport`). |
 | `POST /api/scheduler/start` | Body `{ intervalMinutes?, tenantId?, batchSize?, maxTotalMessages?, query?, dryRun?, allowArchiving? }` — starts autonomous recurring triage runner. |
 | `POST /api/scheduler/stop` | Stops the background autonomous triage scheduler. |

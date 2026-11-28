@@ -891,3 +891,148 @@ describe("Multi-Account Gmail Support in StudioServer", () => {
     expect(rmData.removed).toBe(true);
   });
 });
+
+describe("Studio approval executes through the ToolExecutor", () => {
+  let server: StudioServer;
+  let serverUrl: string;
+  let dataDir: string;
+  let seedStore: SqliteTriageStore;
+  let modifyCalls: { messageId: string; body: { addLabelIds?: string[]; removeLabelIds?: string[] } }[] = [];
+  let failModify = false;
+
+  beforeAll(async () => {
+    const { vi } = await import("vitest");
+    dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-approve-"));
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.includes("/gmail/v1/users/me/labels") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            labels: [
+              { id: "Label_ai_important", name: "AI/Important", type: "user" },
+              { id: "Label_bills", name: "Bills", type: "user" },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/gmail/v1/users/me/messages/") && url.endsWith("/modify")) {
+        const messageId = decodeURIComponent(url.split("/messages/")[1]!.replace("/modify", ""));
+        if (failModify) {
+          return new Response(JSON.stringify({ error: { message: "Backend Error" } }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        modifyCalls.push({ messageId, body });
+        return new Response(JSON.stringify({ id: messageId, labelIds: body.addLabelIds ?? [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const testConfig = loadConfig({
+      GATEWAY_API_KEY: "test-gateway-key",
+      GATEWAY_URL: "http://localhost:8000",
+      GMAIL_ACCESS_TOKEN: "tok-approve",
+      GMAIL_REFRESH_TOKEN: "ref-approve",
+    });
+
+    seedStore = new SqliteTriageStore({ baseDir: dataDir });
+    seedStore.init();
+    seedStore.recordBatch([
+      {
+        tenantId: "personal",
+        messageId: "approve-ok",
+        threadId: "t-1",
+        category: "action_required",
+        importance: "high",
+        urgency: "today",
+        actionRequired: true,
+        confidence: 0.9,
+        labelsApplied: ["AI/Important"],
+        retainedInInbox: false,
+        status: "dry_run",
+        processedAt: new Date().toISOString(),
+      },
+      {
+        tenantId: "personal",
+        messageId: "approve-fail",
+        threadId: "t-2",
+        category: "action_required",
+        importance: "high",
+        urgency: "today",
+        actionRequired: true,
+        confidence: 0.8,
+        labelsApplied: ["Bills"],
+        retainedInInbox: true,
+        status: "dry_run",
+        processedAt: new Date().toISOString(),
+      },
+    ]);
+
+    server = new StudioServer({
+      port: 3839,
+      config: testConfig,
+      dataDir,
+      fetchImpl: mockFetch,
+    });
+    const info = await server.start();
+    serverUrl = info.url;
+  });
+
+  afterAll(async () => {
+    await server.stop();
+    seedStore.close();
+    const { rmSync } = await import("node:fs");
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it("applies the approved labels and records the action as applied", async () => {
+    const res = await fetch(`${serverUrl}/api/triage/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenantId: "personal", messageId: "approve-ok" }),
+    });
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as any;
+    expect(data.ok).toBe(true);
+    expect(data.labelsApplied).toEqual(["AI/Important"]);
+    expect(data.labelsRemoved).toEqual(["INBOX"]);
+
+    // The mutation ran through the `apply_label` tool handler.
+    expect(modifyCalls).toHaveLength(1);
+    expect(modifyCalls[0]!.messageId).toBe("approve-ok");
+    expect(modifyCalls[0]!.body.addLabelIds).toEqual(["Label_ai_important"]);
+    expect(modifyCalls[0]!.body.removeLabelIds).toEqual(["INBOX"]);
+
+    expect(seedStore.getRecord("personal", "approve-ok")?.status).toBe("applied");
+  });
+
+  it("surfaces tool errors and leaves the record pending when Gmail fails", async () => {
+    modifyCalls = [];
+    failModify = true;
+
+    const res = await fetch(`${serverUrl}/api/triage/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenantId: "personal", messageId: "approve-fail" }),
+    });
+    expect(res.status).toBe(500);
+    const data = (await res.json()) as any;
+    expect(data.ok).toBe(false);
+    expect(data.code).toBe("tool_error");
+    expect(String(data.error)).toContain("Backend Error");
+    expect(seedStore.getRecord("personal", "approve-fail")?.status).toBe("dry_run");
+
+    failModify = false;
+  });
+});

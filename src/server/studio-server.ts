@@ -20,6 +20,10 @@ import {
   SqliteTriageStore,
 } from "../agents/gmail-assistant/storage/sqlite-store.js";
 import { GmailClient } from "../tools/gmail/gmail-client.js";
+import { createApplyLabelTool } from "../tools/gmail/labels.js";
+import { ToolRegistry } from "../core/tools/registry.js";
+import { ToolExecutor, type ToolOutcome } from "../core/tools/executor.js";
+import type { ToolCall } from "../core/types.js";
 import {
   GmailAccountStore,
   type GmailEnvFallback,
@@ -954,7 +958,20 @@ export class StudioServer {
 
     try {
       if (addLabelIds.length > 0 || removeLabelIds.length > 0) {
-        await gmailClient.modifyMessage(messageId, { addLabelIds, removeLabelIds });
+        const outcome = await this.runApprovedMutation(gmailClient, tenantId, messageId, {
+          addLabelIds,
+          removeLabelIds,
+        });
+        if (!outcome.ok) {
+          const code = outcome.error?.code;
+          const status = code === "approval_rejected" ? 409 : code === "timeout" ? 504 : 500;
+          this.sendJson(res, status, {
+            ok: false,
+            error: outcome.error?.message ?? "Approved action failed.",
+            code,
+          });
+          return;
+        }
       }
 
       if (this.store.applyRecordAction) {
@@ -975,6 +992,42 @@ export class StudioServer {
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+
+  /**
+   * Applies an approved triage action through the shared `ToolExecutor` rather
+   * than calling `GmailClient` directly, so Studio-initiated mutations inherit
+   * the same timeout, mutation budget, and approval-gate semantics as
+   * agent-issued tool calls.
+   *
+   * The authenticated `POST /api/triage/approve` *is* the human approval, so
+   * the tool-level gate does not ask again: it re-reads the record and only
+   * permits a still-pending (`dry_run`) record, which turns a concurrent second
+   * approval into `approval_rejected` instead of a duplicate Gmail write.
+   */
+  private async runApprovedMutation(
+    gmailClient: GmailClient,
+    tenantId: string,
+    messageId: string,
+    labels: { addLabelIds: string[]; removeLabelIds: string[] },
+  ): Promise<ToolOutcome> {
+    const registry = new ToolRegistry().register(createApplyLabelTool(gmailClient));
+    const executor = new ToolExecutor(registry, {
+      defaultTimeoutMs: this.config.TOOL_TIMEOUT_MS,
+      mutationBudget: 1,
+      approvalHandler: () => this.store.getRecord(tenantId, messageId)?.status === "dry_run",
+    });
+
+    const call: ToolCall = {
+      id: `studio-approve-${randomUUID()}`,
+      type: "function",
+      function: {
+        name: "apply_label",
+        arguments: JSON.stringify({ messageId, ...labels }),
+      },
+    };
+
+    return executor.run(call, { runId: `studio-approve-${messageId}` });
   }
 
   /**
