@@ -1109,6 +1109,8 @@ export interface StudioServerOptions {
   config?: AppConfig;
   ssePollMs?: number;          // SSE tail poll interval (default 1000)
   eventRetentionDays?: number; // prune run_events older than n days at start (default: off)
+  maxBodyBytes?: number;       // JSON body cap (default 1 MiB, floor 1 KiB) → 413
+  authToken?: string;          // shared access token (default: STUDIO_AUTH_TOKEN)
 }
 
 export interface StudioStatusResponse {
@@ -1134,6 +1136,17 @@ export class StudioServer {
 export function createStudioServer(opts?: StudioServerOptions): StudioServer;
 export function renderStudioHtml(): string;
 ```
+
+### Authentication
+
+When `authToken` (or `STUDIO_AUTH_TOKEN`) is non-empty, every route requires a
+credential except `GET /` (static dashboard shell) and
+`GET /auth/google/callback` (browser navigation, single-use `state`). Accepted:
+`Authorization: Bearer <token>` or the `studio_token` cookie the dashboard sets
+from `/?token=<token>`. Failures return `401` with a `WWW-Authenticate: Bearer`
+challenge; comparison is constant-time. Unset means no authentication — Studio
+still rejects non-loopback `Host`, cross-origin `Origin`, and cross-site
+`Sec-Fetch-Site` on mutating methods.
 
 ### Event history & live stream (SQLite source of truth)
 

@@ -39,7 +39,10 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   unshipped.
 - **M6** — embedded Studio server and dashboard (`npm run studio`): triage
   runs, approval console, scheduler start/stop, event stream, run/trace
-  inspection, and orphan detection/reaping.
+  inspection, and orphan detection/reaping. Optional shared-token
+authentication (`STUDIO_AUTH_TOKEN`): bearer header or `studio_token` cookie,
+  constant-time comparison, `401` + `WWW-Authenticate` on failure, with only
+  the static shell and OAuth callback unauthenticated.
 - **Operations & tooling** — continuous `DaemonRunner` with lockfile and
   exponential backoff (`npm run daemon`), gitleaks/coverage/doc-capability CI
   gates, `npm run docs:check`, and agent skills under `.agents/skills/`.

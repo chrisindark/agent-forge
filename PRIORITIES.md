@@ -48,6 +48,7 @@
 - [x] **Observability & Trace Viewer**: Interactive dashboard tabs showing latency distributions, token accounting, per-call execution steps, and recent agent runs.
 - [x] **Scheduler & Background Runner**: Configurable interval/cron triggers for autonomous execution (e.g. periodic email triage runs via `POST /api/scheduler/start`, `POST /api/scheduler/stop`, and Web Studio UI widget).
 - [x] **Human-in-the-Loop Approval Console**: Interactive review queue for proposed mutating actions (single-email and batch approval actions via `POST /api/triage/approve` and Web Studio UI Approve buttons).
+- [x] **Studio Access Token**: Opt-in shared-token authentication (`STUDIO_AUTH_TOKEN`, `StudioServerOptions.authToken`) gating every control-plane route except the static dashboard shell and the OAuth callback; bearer header or `studio_token` cookie, constant-time comparison, `401` + `WWW-Authenticate`, and a `/?token=…` dashboard bootstrap that keeps the SSE stream authenticated.
 
 ---
 

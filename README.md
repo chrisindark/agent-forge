@@ -47,7 +47,7 @@ Guiding principles:
 - **Gateway diagnostics toolset:** Read-only Echo Ops tools over gateway traces, analytics dashboards, latency reports, LLM usage/spend rows, and cache-retrieval/rerank diagnostics.
 - **Gmail assistant agent:** Batch triage workflow with deterministic safety policy, label management, and rollback.
 - **Mutating-tool approval gates:** `ToolApprovalHandler` review plus per-run mutation budgets for write-capable tools.
-- **Embedded Studio control plane:** Local web dashboard for triage runs, approval review, scheduling, and trace inspection.
+- **Embedded Studio control plane:** Local web dashboard for triage runs, approval review, scheduling, and trace inspection, with opt-in shared-token authentication (`STUDIO_AUTH_TOKEN`).
 - **Trajectory evaluations:** Deterministic fixture replay asserting tool sequences and arguments without live network I/O.
 - **Tenant-isolated SQLite audit store:** Per-tenant triage state with message deduplication, checkpoints, and event persistence.
 - **Continuous daemon runner:** Interval polling with exponential backoff, tenant lockfile, and cooperative shutdown.

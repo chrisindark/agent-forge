@@ -579,6 +579,46 @@ export function renderStudioHtml(): string {
   </dialog>
 
   <script>
+    // --- Studio access token (enforced only when STUDIO_AUTH_TOKEN is set) ---
+    // Open http://host:port/?token=<STUDIO_AUTH_TOKEN> once: the token moves
+    // into a SameSite=Strict cookie and is stripped from the address bar so it
+    // does not linger in history. EventSource cannot send an Authorization
+    // header, so this cookie is the browser's credential for the SSE stream.
+    const STUDIO_TOKEN_COOKIE = 'studio_token';
+
+    (function bootstrapStudioToken() {
+      const url = new URL(window.location.href);
+      const token = url.searchParams.get('token');
+      if (!token) return;
+      document.cookie =
+        STUDIO_TOKEN_COOKIE + '=' + encodeURIComponent(token) + '; Path=/; SameSite=Strict';
+      try {
+        localStorage.setItem(STUDIO_TOKEN_COOKIE, token);
+      } catch (err) {
+        // Private-mode storage failures are non-fatal; the cookie is enough.
+      }
+      url.searchParams.delete('token');
+      window.history.replaceState({}, '', url.toString());
+    })();
+
+    (function installTokenPrompt() {
+      const nativeFetch = window.fetch.bind(window);
+      window.fetch = function (input, init) {
+        return nativeFetch(input, init).then(function (res) {
+          if (res.status === 401 && !window.__studioTokenPrompted) {
+            window.__studioTokenPrompted = true;
+            const token = window.prompt('Studio requires its access token (STUDIO_AUTH_TOKEN):');
+            if (token) {
+              document.cookie =
+                STUDIO_TOKEN_COOKIE + '=' + encodeURIComponent(token) + '; Path=/; SameSite=Strict';
+              window.location.reload();
+            }
+          }
+          return res;
+        });
+      };
+    })();
+
     // Universal HTML entity sanitizer to protect against stored XSS
     function esc(s) {
       return String(s === null || s === undefined ? '' : s)

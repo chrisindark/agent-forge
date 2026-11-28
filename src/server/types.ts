@@ -27,6 +27,13 @@ export interface StudioServerOptions {
    * 1 KiB). Larger bodies are rejected with `413 Payload Too Large`.
    */
   maxBodyBytes?: number;
+  /**
+   * Shared access token for the control plane (defaults to
+   * `STUDIO_AUTH_TOKEN`). When set, every route except the static dashboard
+   * shell and the OAuth callback requires `Authorization: Bearer <token>` or
+   * the `studio_token` cookie. Empty/unset keeps Studio open to local callers.
+   */
+  authToken?: string;
 }
 
 export interface StudioStatusResponse {

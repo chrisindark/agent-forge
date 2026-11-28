@@ -10,7 +10,7 @@ Gate before pointing it somewhere real.
 | Node ≥ 20 | `engines` constraint; global `fetch`, `AbortController` semantics, ESM. Node 22.23 is the tested version (`v22.23.2`). |
 | ESM consumer | `dist/` is `"type": "module"` — no CJS build on purpose (ADR 0001). CJS consumers need Node ≥ 22 `require(esm)` or dynamic `import()`. |
 | No external DB/queue | No external database is required. Persistence is local files: JSONL run records (`data/runs.jsonl`) and per-tenant SQLite triage stores (`data/tenants/<tenant>/triage.db`). Point them at a writable, backed-up volume. |
-| Studio is local-only | `npm run studio` serves an unauthenticated dashboard — bind it to localhost or front it with an authenticating reverse proxy (see [SECURITY.md](../SECURITY.md)). |
+| Studio is local-only | `npm run studio` binds to loopback. Set `STUDIO_AUTH_TOKEN` to require a bearer token (the dashboard unlocks from `/?token=…`); without it the dashboard is unauthenticated, so front it with a reverse proxy before exposing it (see [SECURITY.md](../SECURITY.md)). |
 
 ## Building and embedding
 

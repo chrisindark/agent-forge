@@ -19,7 +19,7 @@ for shipped milestones lives in [CHANGELOG.md](./CHANGELOG.md).
 | **M6** — control plane + web studio | Embedded Studio Server (`src/server/studio-server.ts`, `npm run studio`), visual dashboard, interactive triage runner, scheduler, approval console, trace observability | ✅ Shipped (2026-11-28) |
 
 Current verification baseline: `npm run typecheck && npm test && npm run build &&
-npm run docs:check` clean — **247 tests passing across 19 hermetic files**,
+npm run docs:check` clean — **252 tests passing across 19 hermetic files**,
 `dist/` emitted as ESM + declarations, and 14 documented capabilities verified
 against real tests and exports by the doc-drift guard.
 

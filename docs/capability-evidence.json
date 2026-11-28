@@ -106,7 +106,7 @@
       "id": "studio-control-plane",
       "readmeCapability": "Embedded Studio control plane:",
       "doc": "README.md",
-      "claim": "Local web dashboard for triage runs, approval review, scheduling, and trace inspection.",
+      "claim": "Local web dashboard for triage runs, approval review, scheduling, and trace inspection, with opt-in shared-token authentication",
       "source": "src/server/studio-server.ts",
       "export": "StudioServer",
       "test": "tests/studio.test.ts",

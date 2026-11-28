@@ -23,6 +23,11 @@ const EnvSchema = z.object({
   TEMPERATURE: z.coerce.number().min(0).max(2).default(0.2),
   MAX_TOKENS: z.coerce.number().int().positive().default(1024),
   TOOL_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+  /**
+   * Optional shared secret for the Studio control plane. When empty (default),
+   * Studio keeps relying on its local-only transport guards alone.
+   */
+  STUDIO_AUTH_TOKEN: z.string().default(""),
   /** Optional hard stop on total run tokens. */
   RUN_BUDGET_TOKENS: z.coerce.number().int().positive().default(50_000),
 });

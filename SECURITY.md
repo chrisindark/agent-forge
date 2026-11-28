@@ -141,17 +141,36 @@ approve mutations, and control the scheduler. Transport protections (see
 - Responses set `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
   `Referrer-Policy: no-referrer`, and `Cross-Origin-Resource-Policy: same-origin`.
 
-There is still **no authentication**: any local process that can reach the port
-can drive the control plane. Keep it bound to localhost, and put a reverse proxy
-with auth in front of it if it must be reachable from another host.
+### Access token
+
+Set `STUDIO_AUTH_TOKEN` (or pass `StudioServerOptions.authToken`) to require a
+credential on every route except the static dashboard shell (`GET /`) and
+`GET /auth/google/callback` (browser navigation, bound to a single-use `state`
+minted by an authenticated call). Two credentials are accepted:
+
+- `Authorization: Bearer <token>` — CLI, curl, scripts.
+- the `studio_token` cookie — installed by the dashboard from `/?token=<token>`,
+  which strips it from the address bar afterwards. `EventSource` cannot set
+  headers, so the cookie is how the SSE stream authenticates. It is
+  `SameSite=Strict` and only meaningful alongside the same-origin `Origin`
+  guard above.
+
+Tokens are compared in constant time over SHA-256 digests, so a wrong token
+leaks neither content nor length through timing. Failed requests get `401` with
+`WWW-Authenticate: Bearer realm="agent-forge-studio"`.
+
+With `STUDIO_AUTH_TOKEN` unset (the default) there is **no authentication**: any
+local process that can reach the port can drive the control plane. Keep it bound
+to localhost, and put a reverse proxy with auth in front of it whenever it must
+be reachable from another host.
 
 ## Not yet (honest list)
 
 - Structured secret redaction in run records/JSONL event payloads — run records
   are now persisted (`data/runs.jsonl`); `llm.call` events drop prompt-bearing
   fields, but no general redaction pass exists.
-- Studio authentication (transport-level guards and body limits exist; any
-  local process can still reach the port).
+- Per-user Studio identity, roles, and session expiry — the only credential is a
+  single shared token, and it gates transport, not authorization granularity.
 - Encryption of Gmail OAuth refresh tokens at rest (plaintext JSON under
   `data/`).
 - Circuit breaker (open question; see ROADMAP).

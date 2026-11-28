@@ -7,7 +7,7 @@
  * - Mailbox triage runner trigger at `POST /api/cleanup/run`
  */
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { URL } from "node:url";
 import { resolve } from "node:path";
 import { existsSync, readdirSync } from "node:fs";
@@ -41,8 +41,38 @@ import type {
 /** Loopback hostnames Studio may be addressed as (IPv4, IPv6, name). */
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
+/** Cookie the dashboard sets from `/?token=…` (SSE cannot send headers). */
+const AUTH_COOKIE_NAME = "studio_token";
+
 function isLoopbackHostname(hostname: string): boolean {
   return LOOPBACK_HOSTNAMES.has(hostname.toLowerCase());
+}
+
+/**
+ * Constant-time token comparison. Hashing first normalizes length, so the
+ * comparison itself cannot leak the secret's size through timing.
+ */
+function tokensMatch(presented: string, expected: string): boolean {
+  const digest = (value: string): Buffer => createHash("sha256").update(value).digest();
+  return timingSafeEqual(digest(presented), digest(expected));
+}
+
+/** Extracts `studio_token` from a request's Cookie header, if present. */
+function cookieToken(req: IncomingMessage): string | undefined {
+  const header = req.headers.cookie;
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const [rawName, ...rest] = part.trim().split("=");
+    if (rawName !== AUTH_COOKIE_NAME) continue;
+    const rawValue = rest.join("=").trim();
+    if (!rawValue) return undefined;
+    try {
+      return decodeURIComponent(rawValue);
+    } catch {
+      return rawValue;
+    }
+  }
+  return undefined;
 }
 
 /** An HTTP error whose status is surfaced to the client instead of a 500. */
@@ -67,6 +97,8 @@ export class StudioServer {
   /** True when bound to a loopback address: requests must be local too. */
   private readonly localOnly: boolean;
   private readonly maxBodyBytes: number;
+  /** When set, every control-plane route requires this bearer token. */
+  private readonly authToken?: string;
   private readonly tracer: RunTracer;
   private readonly store: SqliteTriageStore;
   private readonly accountStore: GmailAccountStore;
@@ -102,6 +134,8 @@ export class StudioServer {
     this.eventRetentionDays = opts?.eventRetentionDays ?? 0;
     this.localOnly = isLoopbackHostname(this.host);
     this.maxBodyBytes = Math.max(1024, opts?.maxBodyBytes ?? 1024 * 1024);
+    const authToken = (opts?.authToken ?? this.config.STUDIO_AUTH_TOKEN).trim();
+    this.authToken = authToken.length > 0 ? authToken : undefined;
 
     this.tracer = new RunTracer({
       filePath: resolve(this.dataDir, "runs.jsonl"),
@@ -143,7 +177,9 @@ export class StudioServer {
           // expected traffic; only unexpected failures deserve a stack trace.
           if (status >= 500) console.error("[Studio Server Error]:", err);
           if (!res.headersSent) {
-            res.writeHead(status, { "Content-Type": "application/json" });
+            const headers: Record<string, string> = { "Content-Type": "application/json" };
+            if (status === 401) headers["WWW-Authenticate"] = `Bearer realm="agent-forge-studio"`;
+            res.writeHead(status, headers);
             res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
           }
         });
@@ -216,6 +252,16 @@ export class StudioServer {
       res.end();
       return;
     }
+
+    // Authentication (opt-in via STUDIO_AUTH_TOKEN / StudioServerOptions.authToken).
+    // Only two routes stay open: the static dashboard shell, which carries no
+    // data, and the Google OAuth callback, which a browser must reach by
+    // navigation and which is bound to a single-use `state` minted by an
+    // already-authenticated request.
+    const authExempt =
+      (method === "GET" && pathname === "/") ||
+      (method === "GET" && pathname === "/auth/google/callback");
+    if (!authExempt) this.authorize(req);
 
     // 1. Static HTML Dashboard
     if (method === "GET" && pathname === "/") {
@@ -646,6 +692,9 @@ export class StudioServer {
    *   That blocks cross-site forms/fetches from mutating Gmail behind the
    *   user's back, even though no authentication token exists yet.
    * - `Sec-Fetch-Site: cross-site` is rejected outright as a second signal.
+   *
+   * These guards are transport-level; caller identity is only established when
+   * `STUDIO_AUTH_TOKEN` is configured (see `authorize`).
    */
   private guardRequest(req: IncomingMessage, parsedUrl: URL, method: string): void {
     if (this.localOnly && !isLoopbackHostname(parsedUrl.hostname)) {
@@ -683,6 +732,29 @@ export class StudioServer {
       throw new StudioHttpError(
         403,
         `Cross-origin request from ${originUrl.origin} to ${parsedUrl.origin} is not allowed.`,
+      );
+    }
+  }
+
+  /**
+   * Enforces the shared Studio token when one is configured. Accepts either
+   * `Authorization: Bearer <token>` (CLI, curl, tests) or the `studio_token`
+   * cookie the dashboard installs from `/?token=…` (EventSource cannot set
+   * headers, so the cookie is the browser credential). SameSite=Strict plus
+   * the same-origin `Origin` guard keep the cookie from being replayed
+   * cross-site.
+   */
+  private authorize(req: IncomingMessage): void {
+    if (!this.authToken) return;
+
+    const header = req.headers.authorization ?? "";
+    const bearerMatch = header.match(/^Bearer\s+(.+)$/i);
+    const presented = bearerMatch?.[1]?.trim() || cookieToken(req);
+
+    if (!presented || !tokensMatch(presented, this.authToken)) {
+      throw new StudioHttpError(
+        401,
+        "Studio requires a valid access token (Authorization: Bearer <STUDIO_AUTH_TOKEN>).",
       );
     }
   }

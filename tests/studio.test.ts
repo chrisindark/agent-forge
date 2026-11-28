@@ -637,6 +637,94 @@ describe("Studio request hardening", () => {
   });
 });
 
+describe("Studio access-token authentication", () => {
+  const TOKEN = "studio-test-token-9f2c";
+  let server: StudioServer;
+  let serverUrl: string;
+  let dataDir: string;
+
+  beforeAll(async () => {
+    dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-auth-"));
+    const testConfig = loadConfig({
+      GATEWAY_API_KEY: "test-gateway-key",
+      GATEWAY_URL: "http://localhost:8000",
+      STUDIO_AUTH_TOKEN: TOKEN,
+    });
+    // No explicit authToken: the config value (from STUDIO_AUTH_TOKEN) applies.
+    server = new StudioServer({ port: 3837, config: testConfig, dataDir });
+    const info = await server.start();
+    serverUrl = info.url;
+  });
+
+  afterAll(async () => {
+    await server.stop();
+    const { rmSync } = await import("node:fs");
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it("rejects unauthenticated API calls with 401 and a Bearer challenge", async () => {
+    const res = await fetch(`${serverUrl}/api/status`);
+    expect(res.status).toBe(401);
+    expect(res.headers.get("www-authenticate")).toContain("Bearer");
+    const data = (await res.json()) as any;
+    expect(data.error).toContain("access token");
+
+    // Mutating routes are gated before any handler logic runs.
+    const stop = await fetch(`${serverUrl}/api/scheduler/stop`, { method: "POST" });
+    expect(stop.status).toBe(401);
+  });
+
+  it("rejects a wrong token", async () => {
+    const res = await fetch(`${serverUrl}/api/status`, {
+      headers: { Authorization: "Bearer not-the-token" },
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it("accepts the bearer token on read and mutating routes", async () => {
+    const status = await fetch(`${serverUrl}/api/status`, {
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    });
+    expect(status.status).toBe(200);
+
+    const stop = await fetch(`${serverUrl}/api/scheduler/stop`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    });
+    expect(stop.status).toBe(200);
+
+    // Authentication is orthogonal to routing.
+    const missing = await fetch(`${serverUrl}/api/unknown-endpoint`, {
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    });
+    expect(missing.status).toBe(404);
+  });
+
+  it("accepts the dashboard cookie credential", async () => {
+    const res = await fetch(`${serverUrl}/api/status`, {
+      headers: { Cookie: `studio_token=${encodeURIComponent(TOKEN)}` },
+    });
+    expect(res.status).toBe(200);
+
+    const bogus = await fetch(`${serverUrl}/api/status`, {
+      headers: { Cookie: "studio_token=wrong" },
+    });
+    expect(bogus.status).toBe(401);
+  });
+
+  it("keeps the dashboard shell and OAuth callback reachable without a token", async () => {
+    const shell = await fetch(`${serverUrl}/`);
+    expect(shell.status).toBe(200);
+    const html = await shell.text();
+    expect(html).toContain("studio_token");
+
+    // Browser navigation from Google cannot carry a bearer header; the state
+    // check still rejects the request, so it is not a bypass.
+    const callback = await fetch(`${serverUrl}/auth/google/callback?code=x&state=bogus`);
+    expect(callback.status).toBe(400);
+  });
+});
+
 describe("Multi-Account Gmail Support in StudioServer", () => {
   let server: StudioServer;
   let serverUrl: string;
