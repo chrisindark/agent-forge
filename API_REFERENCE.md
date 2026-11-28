@@ -1040,7 +1040,10 @@ A per-runner overlap guard keeps at most one triage iteration in flight: a secon
 `start()` attaches to the live loop instead of resolving early, `start()` during
 shutdown and `runOnce()` against a `running`/`sleeping`/`stopping` daemon are
 refused with `DaemonBusyError`, and a manual run restores the pre-run state and
-releases the tenant lockfile when it settles.
+releases the tenant lockfile when it settles. `start()` is likewise refused while
+a manual iteration owns the runner, and `stop(timeoutMs)` aborts the in-flight
+iteration — polling loop or manual `runOnce()` — and awaits its settlement (up to
+the timeout) before releasing the tenant lockfile.
 
 ```ts
 export type DaemonState = "idle" | "running" | "sleeping" | "stopping" | "stopped";

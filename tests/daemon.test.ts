@@ -238,6 +238,76 @@ describe("Gmail Assistant DaemonRunner (Phase 8B)", () => {
     expect(daemon.getStatus().state).toBe("stopped");
   });
 
+  it("stop() aborts and awaits an in-flight manual run", async () => {
+    const base = mockCleanupInbox.getMockImplementation()!;
+    let releaseRun: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    let signal: AbortSignal | undefined;
+    mockCleanupInbox.mockImplementationOnce(async (opts?: any, runOpts?: any) => {
+      signal = runOpts?.signal;
+      await gate;
+      return base(opts);
+    });
+
+    const lockFile = join(tempDir, "tenants", "manual-stop", "daemon.lock");
+    const daemon = new DaemonRunner(mockAgent, {
+      dataDir: tempDir,
+      tenantId: "manual-stop",
+    });
+
+    const run = daemon.runOnce();
+    await vi.waitFor(() => expect(mockCleanupInbox).toHaveBeenCalledTimes(1));
+    expect(daemon.getStatus().state).toBe("running");
+
+    let stopSettled = false;
+    const stopPromise = daemon.stop().then(() => {
+      stopSettled = true;
+    });
+
+    // stop() aborts the run and keeps the lock until the iteration settles.
+    expect(signal?.aborted).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(stopSettled).toBe(false);
+    expect(existsSync(lockFile)).toBe(true);
+
+    releaseRun!();
+    await stopPromise;
+    await run;
+
+    expect(daemon.getStatus().state).toBe("stopped");
+    expect(daemon.getStatus().totalRuns).toBe(1);
+    expect(existsSync(lockFile)).toBe(false);
+  });
+
+  it("refuses start() while a manual run is in flight", async () => {
+    const base = mockCleanupInbox.getMockImplementation()!;
+    let releaseRun: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    mockCleanupInbox.mockImplementationOnce(async (opts?: any) => {
+      await gate;
+      return base(opts);
+    });
+
+    const daemon = new DaemonRunner(mockAgent, {
+      dataDir: tempDir,
+      tenantId: "start-during-manual",
+    });
+
+    const run = daemon.runOnce();
+    await vi.waitFor(() => expect(mockCleanupInbox).toHaveBeenCalledTimes(1));
+
+    await expect(daemon.start()).rejects.toThrow(DaemonBusyError);
+
+    releaseRun!();
+    await run;
+    expect(daemon.getStatus().state).toBe("idle");
+    expect(mockCleanupInbox).toHaveBeenCalledTimes(1);
+  });
+
   it("enforces single-instance lock per tenant and rejects concurrent daemons", async () => {
     const daemon1 = new DaemonRunner(mockAgent, {
       dataDir: tempDir,

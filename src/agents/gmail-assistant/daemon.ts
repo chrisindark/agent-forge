@@ -6,7 +6,8 @@
  * - Single-instance file lock to prevent concurrent daemon processes per tenant.
  * - Overlap guard: at most one triage iteration runs at a time inside a runner, so manual
  *   runOnce() calls cannot interleave with the polling loop.
- * - Graceful lifecycle management: handles SIGINT/SIGTERM, honors AbortSignal, and cleans up lockfiles.
+ * - Graceful lifecycle management: handles SIGINT/SIGTERM, honors AbortSignal, aborts and awaits
+ *   whichever work is in flight (polling loop or manual run), and cleans up lockfiles.
  * - Opt-in read status management and policy-governed archiving.
  */
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync } from "node:fs";
@@ -117,6 +118,8 @@ export class DaemonRunner {
   private sleepTimeout?: NodeJS.Timeout;
   private sleepResolve?: () => void;
   private runPromise?: Promise<void>;
+  /** Manual runOnce() in flight; tracked separately so stop() can abort and await it. */
+  private inFlightRun?: Promise<CleanupRunReport>;
   private isStopping = false;
 
   private readonly tenantId: string;
@@ -195,7 +198,13 @@ export class DaemonRunner {
   async start(once = false): Promise<void> {
     if (this.state === "running" || this.state === "sleeping") {
       // Already polling: join the running loop rather than starting a second one.
-      return this.runPromise;
+      if (this.runPromise) {
+        return this.runPromise;
+      }
+      // A manual runOnce() owns the runner: starting a loop now would overlap it.
+      throw new DaemonBusyError(
+        `Cannot start daemon for tenant "${this.tenantId}" while a manual iteration is in flight.`,
+      );
     }
 
     if (this.state === "stopping") {
@@ -230,10 +239,15 @@ export class DaemonRunner {
     }
 
     const previousState = this.state;
+    const run = this.executeIteration();
+    this.inFlightRun = run;
     try {
       this.startedAt = this.startedAt ?? new Date().toISOString();
-      return await this.executeIteration();
+      return await run;
     } finally {
+      if (this.inFlightRun === run) {
+        this.inFlightRun = undefined;
+      }
       if (this.singleInstanceLock) {
         this.releaseLock();
       }
@@ -244,7 +258,8 @@ export class DaemonRunner {
 
   /**
    * Signals the daemon to stop, cancels any sleeping wait, aborts active running tasks,
-   * waits for the current batch to safely checkpoint, and releases single-instance lock.
+   * waits for the in-flight iteration (loop or manual `runOnce()`) to safely checkpoint,
+   * and releases the single-instance lock.
    */
   async stop(timeoutMs = 10_000): Promise<void> {
     if (this.state === "stopped" || this.state === "stopping") {
@@ -269,10 +284,14 @@ export class DaemonRunner {
       this.activeAbortController.abort();
     }
 
-    // Await run loop termination with timeout
-    if (this.runPromise) {
+    // Await in-flight work (polling loop and/or manual run) with a shared timeout.
+    // allSettled keeps a rejecting manual run from surfacing out of stop().
+    const pending: Promise<unknown>[] = [];
+    if (this.runPromise) pending.push(this.runPromise);
+    if (this.inFlightRun) pending.push(this.inFlightRun);
+    if (pending.length > 0) {
       const timeout = new Promise<void>((resolve) => setTimeout(resolve, timeoutMs));
-      await Promise.race([this.runPromise, timeout]);
+      await Promise.race([Promise.allSettled(pending), timeout]);
     }
 
     if (this.singleInstanceLock) {

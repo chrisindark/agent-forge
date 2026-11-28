@@ -55,6 +55,9 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   daemon rejects with `DaemonBusyError`, a second `start()` joins the existing
   loop instead of resolving immediately, `start()` during shutdown is refused,
   and a manual run restores its pre-run state and releases the tenant lock.
+  `stop()` now aborts **and awaits** an in-flight manual `runOnce()` as well as
+  the polling loop before releasing the tenant lock, and `start()` is refused
+  while a manual iteration owns the runner.
 - **Lint & format** — flat ESLint config (`eslint.config.js`) over every
   TypeScript file with Prettier (`eslint-config-prettier`) driving style from
   `.prettierrc.json` / `.prettierignore`; `npm run lint`, `lint:fix`, `format`,
@@ -68,7 +71,7 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 
 ### Changed
 
-- Hermetic suite grew from 44 tests in 7 files to **262 tests in 20 files**.
+- Hermetic suite grew from 44 tests in 7 files to **264 tests in 20 files**.
 - `npm run check` is now the documented aggregate gate
   (`typecheck && test && build && docs:check`).
 
