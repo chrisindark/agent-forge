@@ -19,6 +19,9 @@ Tests in `tests/` are hermetic and perform zero live network I/O. All egress is 
 ### Read-Only by Default, Mutations Behind a Gate
 Echo Ops is strictly read-only. Write-capable tools exist only in the Gmail assistant (`create_label`, `apply_label`, `mark_email_read`, `mark_email_unread`); each declares `mutating: true` and `ToolExecutor`/`runAgent` route it through a `ToolApprovalHandler` plus a per-run mutation budget. Approval handlers fail open when none is configured, so integrators must supply one before enabling mutating tools in an unattended process.
 
+### Prompt-Injection Defense Is Structural, Not Model-Level
+`tests/injection.test.ts` replays a fixed adversarial corpus through the real loop, executor, prompt builders, and approval gate, asserting that untrusted text never reaches a system message, never adds transcript messages or tool calls, cannot smuggle gate fields through tool arguments, and cannot bypass the approval gate or mutation budget. It does not measure how a *live* model reacts to injected text: a model that obeys an injection can still emit a wrong classification or a harmful proposed action. The read path is read-only and the write path is approval-gated for exactly that reason.
+
 ### Event Persistence, Retention & Orphans
 Every run's `AgentEvent` stream is persisted to the tenant DB (`run_events`) via the CLI (`--events=sqlite`, on by default) or the Studio trigger. Email content never enters events — `llm.call` cache info is sanitized to safe scalar fields (prompt-bearing `intent`/`query`/`raw` are dropped). Retention is strictly opt-in (`--events-retention-days=<n>` or `StudioServerOptions.eventRetentionDays`); nothing is deleted by default. Orphaned runs (crashed processes leave `triage_runs` rows stuck in `running`) are surfaced read-only at `GET /api/triage/orphans` and only reaped explicitly via `POST /api/triage/orphans/reap`.
 
@@ -28,7 +31,6 @@ Every run's `AgentEvent` stream is persisted to the tenant DB (`run_events`) via
 
 - **Streaming Completions:** Real-time token streaming in the agent loop is deferred until Echo Gate streaming contracts are finalized.
 - **Gateway v2 Mutating Tools:** `create_api_key`, `revoke_api_key`, `queue_evaluation`, and `calculate_costs` are unshipped; they must adopt the existing approval gate and mutation budget.
-- **Prompt-Injection Red-Team Review (M5):** Structured injection testing over system prompts, tool messages, and fixtures is not yet automated; protections today are the data-not-instructions convention documented in `SECURITY.md`.
 - **NestJS Server Surface (ADR 0004):** The harness core remains plain TypeScript; NestJS is deferred for a potential future server-side control plane.
 
 ---

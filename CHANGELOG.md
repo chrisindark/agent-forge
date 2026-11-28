@@ -31,8 +31,12 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   (`npm run eval`) and deterministic trajectory assertions over recorded
   fixtures (`npm run eval:trajectories`), plus the CI gates that run them.
 - **M5 (partial)** — `ToolApprovalHandler` approval gate and per-run mutation
-  budget for `mutating: true` tools, structured termination reasons, and 429
-  rate-limit backoff.
+  budget for `mutating: true` tools, structured termination reasons, 429
+  rate-limit backoff, and a prompt-injection red-team suite
+  (`tests/injection.test.ts` + `tests/fixtures/injection-payloads.ts`) covering
+  system-prompt construction, tool messages, argument smuggling, and
+  injection-driven mutation attempts. The gateway v2 mutating tools remain
+  unshipped.
 - **M6** — embedded Studio server and dashboard (`npm run studio`): triage
   runs, approval console, scheduler start/stop, event stream, run/trace
   inspection, and orphan detection/reaping.

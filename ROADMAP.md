@@ -15,11 +15,11 @@ for shipped milestones lives in [CHANGELOG.md](./CHANGELOG.md).
 | **M2** — full toolset | Registry + executor at scale; complete read-only Echo Ops diagnostic catalog (table below) | ✅ Complete — 9 of 9 tools shipped (2026-11-28) |
 | **M3** — run tracing + storage | RunTracer (capture `cache_info`/usage/cost), JSONL run records, `X-Request-ID` correlation plumbing, CLI inspection tool (`scripts/inspect-runs.ts`), tenant-isolated SQLite store | ✅ Complete (2026-11-11) |
 | **M4** — evals + CI | Trajectory assertions, recorded fixtures in CI, separate live-smoke job | ✅ Complete (2026-11-11) |
-| **M5** — hardening | Budget/max-step guards, 429/402 handling, prompt-injection review, mutation budget + approval gate (v2 tools) | 🟨 Partial — guards, 429 backoff, approval gates and mutation budget shipped; prompt-injection red-team review outstanding |
+| **M5** — hardening | Budget/max-step guards, 429/402 handling, prompt-injection review, mutation budget + approval gate (v2 tools) | 🟨 Partial — guards, 429 backoff, approval gates, mutation budget, and the prompt-injection red-team suite shipped; gateway v2 mutating tools deferred |
 | **M6** — control plane + web studio | Embedded Studio Server (`src/server/studio-server.ts`, `npm run studio`), visual dashboard, interactive triage runner, scheduler, approval console, trace observability | ✅ Shipped (2026-11-28) |
 
 Current verification baseline: `npm run typecheck && npm test && npm run build &&
-npm run docs:check` clean — **223 tests passing across 18 hermetic files**,
+npm run docs:check` clean — **247 tests passing across 19 hermetic files**,
 `dist/` emitted as ESM + declarations, and 14 documented capabilities verified
 against real tests and exports by the doc-drift guard.
 

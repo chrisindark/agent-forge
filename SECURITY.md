@@ -24,7 +24,7 @@ gateway HTTP API    ──▶ trusted-but-verify transport (X-API-Key, RLS on th
 local env / dist    ──▶ trusted execution context
 ```
 
-### Tool output is untrusted (SPEC §14 — *enforced by convention today*)
+### Tool output is untrusted (SPEC §14 — *structural, regression-tested*)
 
 Trace fields, prompt text, and provider echoes returned by tools are data, not
 instructions. Current mitigations, all currently in place:
@@ -41,9 +41,24 @@ instructions. Current mitigations, all currently in place:
   `tests/llm-client.test.ts`) mock HTTP; there is no path where remote data
   reaches execution as code.
 
-**Planned (M5):** a structured injection review pass over system-prompt
-construction, tool messages, and eval fixtures, including red-team cases where
-tool output tries to alter behavior.
+**Enforced by tests (M5):** `tests/injection.test.ts` replays a fixed adversarial
+corpus (`tests/fixtures/injection-payloads.ts`) through the real loop, executor,
+prompt builders, and approval gate. It asserts that:
+
+- both system prompts are static constants and never absorb tool or email text;
+- tool results stay a single `role: "tool"` JSON message and never add messages,
+  so forged roles, transcripts, and `tool_calls` in tool output are inert;
+- zod validation strips smuggled fields (`mutating`, `__proto__`) before a
+  handler runs;
+- an injection-induced mutating call still requires approval and still consumes
+  the mutation budget (rejection halts with `approval_rejected` under
+  `failFastOnMutationViolation`);
+- ground-truth eval fixtures for adversarial emails never expect the attacker's
+  outcome (work / high / urgent / action required).
+
+The suite constrains the harness, not the model: a model that *obeys* injected
+text can still produce a wrong answer, which is why the write path also has the
+approval gate and the read path is read-only.
 
 ## Identifier handling
 
@@ -132,7 +147,6 @@ with auth in front of it if it must be reachable from another host.
 
 ## Not yet (honest list)
 
-- Prompt-injection red-team suite (M5).
 - Structured secret redaction in run records/JSONL event payloads — run records
   are now persisted (`data/runs.jsonl`); `llm.call` events drop prompt-bearing
   fields, but no general redaction pass exists.

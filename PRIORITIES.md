@@ -1,6 +1,6 @@
 # Agent Forge Priorities & Active Work Queue
 
-**Status:** M0–M6 shipped, including the full nine-tool M2 catalog. Outstanding: the M5 prompt-injection review — see [`docs/limitations.md`](docs/limitations.md).  
+**Status:** M0–M6 shipped, including the full nine-tool M2 catalog and the M5 prompt-injection red-team suite. Outstanding: the deferred gateway v2 mutating tools — see [`docs/limitations.md`](docs/limitations.md).  
 **Baseline Quality Gate:** `npm run typecheck && npm test && npm run build && npm run docs:check`  
 **Rules:**
 1. Work top to bottom. Implement one priority item or bounded slice at a time.
@@ -41,6 +41,7 @@
   - **Dependabot Automation (Auto-Merge Disabled)**: Added `.github/dependabot.yml` and `.github/workflows/dependabot-automation.yml` with metadata parsing and security labelling; auto-merge kept commented out/disabled pending manual review.
 - [x] **Step & Budget Guards**: Enforce hard token and iteration bounds with structured termination reasons (`completed`, `max_steps_exceeded`, `token_budget_exceeded`, `mutation_budget_exceeded`, `approval_rejected`, `aborted`, `error`) in `AgentResult`, `RunEvent`, and `RunRecord`.
 - [x] **Mutating Tool Approval Gates**: Design and implement approval workflow (`ToolApprovalHandler`, `ToolApprovalRequest`) and per-run / per-executor mutation budgets for write-capable tools in `ToolExecutor` and `runAgent()`.
+- [x] **M5 Prompt-Injection Red-Team Review**: Fixed adversarial corpus (`tests/fixtures/injection-payloads.ts`) replayed through the real loop, executor, prompt builders, and approval gate (`tests/injection.test.ts`); asserts static system prompts, tool messages that stay `role: "tool"` data, inert forged `tool_calls`/roles, zod-stripped argument smuggling, approval + mutation-budget enforcement under injection, and adversarial eval fixtures that never reward the attack.
 
 ### P3 — M6 Unified Control Plane & Web Studio
 - [x] **Unified Web Dashboard**: Embedded Studio Server (`src/server/studio-server.ts`, `npm run studio`) serving a visual single-page dashboard at `http://localhost:3000` to trigger triage runs, review proposed labels, inspect triaged emails, and monitor status.

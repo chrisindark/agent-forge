@@ -8,8 +8,8 @@ gateway.
 **Status: M0–M6 shipped** — config, tool system, gateway client, LLM client,
 agent loop, run tracing, the full nine-tool Echo Ops read-only diagnostics
 catalog, the Gmail assistant (triage, labeling, rollback, daemon), evaluations,
-and the embedded Studio control plane are all in the tree. Outstanding: the M5
-prompt-injection review. See [ROADMAP.md](./ROADMAP.md) for milestone status and
+and the embedded Studio control plane are all in the tree. Outstanding: the
+deferred M5 gateway v2 mutating tools. See [ROADMAP.md](./ROADMAP.md) for milestone status and
 [docs/limitations.md](./docs/limitations.md) for known boundaries.
 
 ## What it gives you
