@@ -2,12 +2,13 @@
 
 Two different data sources, two different jobs:
 
-1. **Gateway analytics** — Echo Gate's own aggregate views (existing API,
-   toolset lands in M2).
-2. **Run records** — what *this* harness records about its own runs (partial
-   today; JSONL + cost in M3).
+1. **Gateway analytics** — Echo Gate's own aggregate views, consumed through the
+   shipped diagnostics tools (`cache_dashboard`, `latency_report`,
+   `list_traces`, `get_trace`, `get_trace_by_hash`).
+2. **Run records** — what *this* harness records about its own runs, written as
+   JSONL by `RunTracer` (`src/core/tracing/run-tracer.ts`).
 
-## 1. Gateway-side analytics (via tools, M2)
+## 1. Gateway-side analytics (via tools)
 
 Endpoints the harness consumes (SPEC §3.1 / §9):
 
@@ -31,14 +32,20 @@ mechanism (open question, SPEC §16.3).
 
 ## 2. Run records (harness-side)
 
-### What exists now
+### Event stream
 
-The `onEvent` stream (`RunEvent`) gives you, per run:
-`run_started` → per step `llm_call {model, latencyMs, usage, cacheInfo,
-requestId}` / `tool_call {name, ok, durationMs, error?}` → `run_finished
-{ok, steps, usage, error?}`.
+The `onEvent` stream (`AgentEvent`) gives you, per run:
+`run_started` → per step `llm.call {model, latencyMs, usage, cacheInfo,
+requestId}` / `tool.call {name, ok, durationMs, error?}` → `run_finished
+{ok, steps, usage, error?}`. `llm.call` payloads are sanitized: prompt-bearing
+fields (`intent`, `query`, `raw`) are dropped before persistence.
 
-Persist it yourself for now — e.g. log to a `.jsonl`:
+### RunTracer
+
+`RunTracer` owns run records. It writes one JSONL line per run to
+`data/runs.jsonl` (override with `filePath`), capturing steps, tool timings,
+token usage, `cache_info`, and estimated USD cost, and indexes runs for
+`npm run inspect:runs`. Persist or export that file yourself — e.g.:
 
 ```ts
 import { appendFileSync } from "node:fs";
@@ -51,16 +58,13 @@ appendFileSync("runs.jsonl",
   JSON.stringify({ result, events, finishedAt: new Date().toISOString() }) + "\n");
 ```
 
-### What M3 will add
+### Correlating a run with a gateway trace
 
-- `src/core/tracing/run-tracer.ts` as the single owner of run records.
-- **JSONL persistence** for inspection and **eval replay** (M4 replays a
-  recorded trajectory as fixtures).
-- Cost: tokens → USD via `/api/v1/llm-usage/calculate-costs`, mapped back to
-  the `RunEvent.llm_call` rows by `requestId`.
 - Durable run↔trace join: `cache_info.exact_hash` →
   `/gateway-requests/by-hash/{hash}` (request-ID-only joins don't survive
   current gateway behavior; see ADR 0002).
+- Estimated cost comes from local model pricing; exact invoice reconciliation
+  still requires the gateway's `/api/v1/llm-usage/` endpoints.
 
 ## A note on `exact_hash` joins (M1 finding)
 

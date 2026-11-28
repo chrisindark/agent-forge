@@ -2,6 +2,8 @@
  * Agent Forge public surface (grows across milestones).
  * M0: config, types, tool system, gateway client.
  * M1: LLM client, agent loop, Echo Ops definition.
+ * M2–M3: gateway diagnostics tools, run tracing and events.
+ * M4–M6: evals, Gmail assistant, Studio control plane.
  */
 export * from "./core/types.js";
 export * from "./core/config.js";

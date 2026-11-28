@@ -12,14 +12,16 @@ for shipped milestones lives in [CHANGELOG.md](./CHANGELOG.md).
 | **M0** — scaffold | TS config, env loading (zod), `ToolRegistry`/`ToolExecutor`, `GatewayClient`, `gateway_health` tool, hermetic smoke tests | ✅ Complete (2026-10-18) |
 | **M1** — LLM client + loop | `LlmClient` (per-call `X-Request-ID`, effective-model read-back, `cache_info`/`X-Cache` capture, no streaming), `runAgent` loop, Echo Ops agent definition, live round-trip verification via Groq | ✅ Complete (2026-10-18) |
 | **Gmail Assistant** (Phases 1–7) | Factory skeleton, OAuth2 client, classification schema (Ollama/Qwen), Gmail tools (`list_emails`, `get_email`, `list_labels`, `create_label`, `apply_label`), batch triage workflow, Phase 6 inbox safety policy, Phase 7 SQLite deduplication (`< 0.1ms`), tenant isolation, checkpoint resumption, and CLI runner (`scripts/cleanup-inbox.ts`) | ✅ Complete (2026-11-11) |
-| **M2** — full toolset | Registry + executor at scale; complete read-only Echo Ops diagnostic catalog (table below) | ⬜ Planned |
+| **M2** — full toolset | Registry + executor at scale; complete read-only Echo Ops diagnostic catalog (table below) | 🟨 Partial — 6 of 9 tools shipped (`list_usage`, `recall_diagnostics`, `rerank_check` outstanding) |
 | **M3** — run tracing + storage | RunTracer (capture `cache_info`/usage/cost), JSONL run records, `X-Request-ID` correlation plumbing, CLI inspection tool (`scripts/inspect-runs.ts`), tenant-isolated SQLite store | ✅ Complete (2026-11-11) |
-| **M4** — evals + CI | Trajectory assertions, recorded fixtures in CI, separate live-smoke job | ⬜ Planned |
-| **M5** — hardening | Budget/max-step guards, 429/402 handling, prompt-injection review, mutation budget + approval gate (v2 tools) | ⬜ Planned |
-| **M6** — control plane + web studio | Embedded Studio Server (`src/server/studio-server.ts`, `npm run studio`), visual dashboard, interactive triage runner, trace observability | 🟨 Studio Shipped (Scheduler/Approval remaining) |
+| **M4** — evals + CI | Trajectory assertions, recorded fixtures in CI, separate live-smoke job | ✅ Complete (2026-11-11) |
+| **M5** — hardening | Budget/max-step guards, 429/402 handling, prompt-injection review, mutation budget + approval gate (v2 tools) | 🟨 Partial — guards, 429 backoff, approval gates and mutation budget shipped; prompt-injection red-team review outstanding |
+| **M6** — control plane + web studio | Embedded Studio Server (`src/server/studio-server.ts`, `npm run studio`), visual dashboard, interactive triage runner, scheduler, approval console, trace observability | ✅ Shipped (2026-11-28) |
 
-Current verification baseline: `npm run typecheck` clean, **123 tests passing**
-across 12 hermetic files, `npm run build` emits `dist/` (ESM + declarations).
+Current verification baseline: `npm run typecheck && npm test && npm run build &&
+npm run docs:check` clean — **223 tests passing across 18 hermetic files**,
+`dist/` emitted as ESM + declarations, and 14 documented capabilities verified
+against real tests and exports by the doc-drift guard.
 
 ## M2 tool catalog (originally SPEC §9)
 
@@ -34,6 +36,11 @@ across 12 hermetic files, `npm run build` emits `dist/` (ESM + declarations).
 | `list_usage`                | `GET /api/v1/llm-usage/`                      | `start_time`, `end_time`, `limit`                                                             |
 | `recall_diagnostics`        | `POST /api/v1/chat/completions/exact-search`  | `model`, `messages`                                                                           |
 | `rerank_check` _(optional)_ | `POST /api/v1/verifier/predict/rerank`        | `query`, `candidates`                                                                         |
+
+Shipped so far: `gateway_health`, `list_traces`, `get_trace`, `get_trace_by_hash`,
+`cache_dashboard`, `latency_report`. Outstanding: `list_usage`,
+`recall_diagnostics`, `rerank_check` (optional). Binding lives in
+`src/agents/echo-ops/tools.ts`.
 
 ## M4 evaluation approach (originally SPEC §13)
 
@@ -53,9 +60,12 @@ across 12 hermetic files, `npm run build` emits `dist/` (ESM + declarations).
 
 ## v2 mutating toolset (gated)
 
-The mutating tool catalog (`create_api_key`, `revoke_api_key`,
-`queue_evaluation`, `calculate_costs`) lands behind an explicit approval step
-and a per-run mutation budget. Nothing mutating exists in the tree today.
+The Gmail assistant already ships the first mutating tools (`create_label`,
+`apply_label`, `mark_email_read`, `mark_email_unread`). Each declares
+`mutating: true` and is gated by `ToolApprovalHandler` plus a per-run mutation
+budget in `ToolExecutor`/`runAgent`. The gateway v2 catalog (`create_api_key`,
+`revoke_api_key`, `queue_evaluation`, `calculate_costs`) is still unshipped and
+must adopt the same gate.
 
 ## Open questions (SPEC §16 / PLANS §8)
 

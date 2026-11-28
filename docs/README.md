@@ -22,7 +22,7 @@ This directory is the comprehensive documentation suite for Agent Forge. The roo
 | **[API_REFERENCE.md](./API_REFERENCE.md)** | Complete public API reference for symbols exported from `src/index.ts`. |
 | **[CONFIGURATION.md](./CONFIGURATION.md)** | Environment variables, defaults, schema validation with Zod, and precedence rules. |
 | **[DEVELOPMENT.md](./DEVELOPMENT.md)** | Local development workflows, testing guidelines, strict ESM conventions, and build scripts. |
-| **[ROADMAP.md](./ROADMAP.md)** | Milestone map (M0–M5), scope specifications, and historical delivery logs. |
+| **[ROADMAP.md](./ROADMAP.md)** | Milestone map (M0–M6), scope specifications, and historical delivery logs. |
 | **[Architecture Decision Records (ADRs)](./adr/README.md)** | Records of architectural decisions (ADR 0001–0004). |
 
 ---
@@ -36,7 +36,7 @@ This directory is the comprehensive documentation suite for Agent Forge. The roo
 | **[Caching Mechanics](./caching.md)** | Exact and semantic caching via Echo Gate, cache metadata capture, and tool turn bypass rules. |
 | **[Token Accounting](./token-accounting.md)** | Token tracking, budget enforcement, and reasoning token caveats. |
 | **[Rate Limiting & Quotas](./rate-limiting.md)** | Handling 429 status codes, Retry-After backoff, and execution timeouts. |
-| **[Analytics & Tracing](./analytics.md)** | Request-ID tracking, run records, and gateway telemetry. |
+| **[Analytics & Tracing](./analytics.md)** | Request-ID tracking, run records, cost accounting, and gateway telemetry. |
 | **[Deployment Guide](./deployment.md)** | Production deployment requirements, runtime prerequisites, and artifact packaging. |
 | **[Troubleshooting Runbook](./troubleshooting.md)** | Error taxonomy, recovery procedures, and common failure modes. |
 | **[FAQ](./faq.md)** | Answers to frequent design and implementation questions. |

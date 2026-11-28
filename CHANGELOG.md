@@ -6,10 +6,43 @@ All notable changes to agent-forge are documented here. Format based on
 
 ## [Unreleased]
 
-Roadmap work not yet in a release: M2 (full read-only Echo Ops toolset),
-M3 (run tracer + JSONL + CLI, `X-Request-ID` correlation plumbing), M4 (evals +
-fixtures + CI), M5 (hardening, mutation approval gate). See
-[ROADMAP.md](./ROADMAP.md).
+Milestone work landed since 0.1.0 but not yet cut as a release: M3, M4, M6,
+partial M2, and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
+
+### Added
+
+- **M2 (partial)** — read-only Echo Ops diagnostics tools `list_traces`,
+  `get_trace`, `get_trace_by_hash` (`src/tools/gateway/traces.ts`) and
+  `cache_dashboard`, `latency_report` (`src/tools/gateway/analytics.ts`),
+  bound in `src/agents/echo-ops/tools.ts`. `list_usage`,
+  `recall_diagnostics`, and `rerank_check` remain unimplemented.
+- **M3** — `RunTracer` JSONL run records with per-step latency, token usage,
+  `cache_info`, and cost estimates (`src/core/tracing/`); `AgentEvent` stream
+  with sanitized payloads; run↔trace correlation; `npm run inspect:runs`.
+- **Gmail assistant** — OAuth2 account store, Gmail client and tools
+  (`list_emails`, `get_email`, `list_labels`, `create_label`, `apply_label`,
+  `mark_email_read`, `mark_email_unread`, `gmail_search_threads`), batch triage
+  workflow with deterministic safety policy, label manager, rollback engine,
+  tenant-isolated SQLite/memory stores, checkpointing, and the
+  `npm run cleanup:inbox` runner.
+- **M4** — classification evaluation suite over a ground-truth fixture set
+  (`npm run eval`) and deterministic trajectory assertions over recorded
+  fixtures (`npm run eval:trajectories`), plus the CI gates that run them.
+- **M5 (partial)** — `ToolApprovalHandler` approval gate and per-run mutation
+  budget for `mutating: true` tools, structured termination reasons, and 429
+  rate-limit backoff.
+- **M6** — embedded Studio server and dashboard (`npm run studio`): triage
+  runs, approval console, scheduler start/stop, event stream, run/trace
+  inspection, and orphan detection/reaping.
+- **Operations & tooling** — continuous `DaemonRunner` with lockfile and
+  exponential backoff (`npm run daemon`), gitleaks/coverage/doc-capability CI
+  gates, `npm run docs:check`, and agent skills under `.agents/skills/`.
+
+### Changed
+
+- Hermetic suite grew from 44 tests in 7 files to **223 tests in 18 files**.
+- `npm run check` is now the documented aggregate gate
+  (`typecheck && test && build && docs:check`).
 
 ## [0.1.0] — 2026-10-18
 

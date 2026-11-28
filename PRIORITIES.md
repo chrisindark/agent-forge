@@ -1,6 +1,6 @@
 # Agent Forge Priorities & Active Work Queue
 
-**Status:** M0 + M1 Complete (Core Runtime & Echo Ops Baseline)  
+**Status:** M0–M6 shipped. Outstanding: M2 catalog remainder (`list_usage`, `recall_diagnostics`, `rerank_check`) and the M5 prompt-injection review — see [`docs/limitations.md`](docs/limitations.md).  
 **Baseline Quality Gate:** `npm run typecheck && npm test && npm run build && npm run docs:check`  
 **Rules:**
 1. Work top to bottom. Implement one priority item or bounded slice at a time.

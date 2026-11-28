@@ -1,8 +1,8 @@
 # Security
 
-Threat framing for a framework that lets an LLM drive reads (now) and, later,
-mutations against a real gateway. Status-honest: several controls are *planned*
-(M2–M5) and listed as such; the currently enforced ones are called out.
+Threat framing for a framework that lets an LLM drive reads against a real
+gateway and, through the Gmail assistant, gated writes. Status-honest: enforced
+controls and open gaps are called out separately.
 
 ## Secrets
 
@@ -70,25 +70,33 @@ whitespace or control characters.
 - Cross-tenant operation remains an **open question** (SPEC §16.3) and requires
   the gateway's trusted-header mechanism — not implemented here.
 
-## Mutating tools (v2 — *not yet implemented*)
+## Mutating tools (*shipped, behind a gate*)
 
-The v2 tool catalog (`create_api_key`, `revoke_api_key`, `queue_evaluation`,
-`calculate_costs`) must ship behind:
+Write-capable tools — `create_label`, `apply_label`, `mark_email_read`,
+`mark_email_unread` in the Gmail assistant — declare `ToolDef.mutating: true`.
+`ToolExecutor`/`runAgent` enforce:
 
-1. an explicit approval/confirmation step in the harness, and
-2. a per-run mutation budget (mirroring `budgetTokens`), plus
-3. a `ToolDef.mutating: true` declaration that the executor/home-layer can
-   gate on.
+1. an explicit `ToolApprovalHandler` review before execution (a rejection
+   produces `approval_rejected` and, with `failFast`, halts the run), and
+2. a per-run mutation budget (`mutationBudget`, mirroring `budgetTokens`).
 
-`ToolDef.mutating` already exists in the type as a reserved field for exactly
-this (M5). No mutating tool exists in the tree today.
+**Caveats you must handle at wiring time:** the approval gate fails open when no
+handler is configured, and the mutation counter is per `ToolExecutor` instance —
+construct one executor per run. Unattended entry points (Studio, daemon) must
+supply a handler explicitly.
+
+The gateway v2 catalog (`create_api_key`, `revoke_api_key`, `queue_evaluation`,
+`calculate_costs`) is not implemented; it must adopt the same gate.
 
 ## Resource controls (currently enforced)
 
 - `MAX_STEPS` — loop iteration cap (default 8).
 - `RUN_BUDGET_TOKENS` — cumulative token stop (default 50 000).
+- `mutationBudget` — per-run cap on `mutating: true` tool calls
+  (`mutation_budget_exceeded` termination).
 - `TOOL_TIMEOUT_MS` + per-tool `timeoutMs` — enforced inside `ToolExecutor`
-  via a race against a rejected promise (`timeout` outcome).
+  via a race against a rejected promise (`timeout` outcome). The race reports a
+  timeout but does not cancel the underlying handler's I/O.
 - Client timeouts: `LlmClient` 120 s default (tool turns chain provider calls;
   must stay well above the gateway's 15 s provider timeout), `GatewayClient`
   30 s standalone. Abort-signal cooperation is wired through the loop, tools,
@@ -101,11 +109,23 @@ Quota is `min()` across all matching rules — verify effective limits with
 [docs/rate-limiting.md](./docs/rate-limiting.md) before running multi-step
 loops, because unexpectedly *tight* rules (not just wide ones) constrain you.
 
+## Studio control plane
+
+`npm run studio` starts an **unauthenticated, local-only** HTTP server that can
+trigger runs, approve mutations, and control the scheduler. It has no request
+authentication, a permissive CORS policy, and no body-size limits. Bind it to
+localhost, never expose it publicly, and put a reverse proxy with auth in front
+of it if it must be reachable from another host.
+
 ## Not yet (honest list)
 
 - Prompt-injection red-team suite (M5).
-- Structured secret redaction in run records/JSONL logs (M3) — today there are
-  no logs, and run records are not persisted yet.
+- Structured secret redaction in run records/JSONL event payloads — run records
+  are now persisted (`data/runs.jsonl`); `llm.call` events drop prompt-bearing
+  fields, but no general redaction pass exists.
+- Studio authentication, CORS allowlisting, and request body limits.
+- Encryption of Gmail OAuth refresh tokens at rest (plaintext JSON under
+  `data/`).
 - Circuit breaker (open question; see ROADMAP).
 - Formal SBOM/binary provenance for published artifacts (before first publish;
   see RELEASES.md).

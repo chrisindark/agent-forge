@@ -37,7 +37,7 @@ Optionally tune `AGENT_PROVIDER`, `AGENT_MODEL`, `MAX_STEPS`, budgets — see
 
 ```bash
 npm run typecheck   # tsc clean over src+tests
-npm test            # 44 hermetic tests (mock fetch / fake LLM)
+npm test            # 223 hermetic tests (mock fetch / fake LLM)
 npm run build       # dist/ ESM + declarations
 ```
 
@@ -83,7 +83,7 @@ const agent = createEchoOpsAgent({ config: loadConfig() });
 
 const events: unknown[] = [];
 const result = await agent.run("Is the gateway healthy right now?", {
-  onEvent: (e) => events.push(e), // RunEvent stream (richer tracing in M3)
+  onEvent: (e) => events.push(e), // AgentEvent stream (see RunTracer for persistence)
 });
 console.log(result.ok, result.content, result.usage);
 ```

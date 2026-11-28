@@ -9,7 +9,8 @@ Gate before pointing it somewhere real.
 | --- | --- |
 | Node ≥ 20 | `engines` constraint; global `fetch`, `AbortController` semantics, ESM. Node 22.23 is the tested version (`v22.23.2`). |
 | ESM consumer | `dist/` is `"type": "module"` — no CJS build on purpose (ADR 0001). CJS consumers need Node ≥ 22 `require(esm)` or dynamic `import()`. |
-| No external DB/queue | The harness is stateless; run records are the only persistence (M3 JSONL) — write them wherever your runtime can write files. |
+| No external DB/queue | No external database is required. Persistence is local files: JSONL run records (`data/runs.jsonl`) and per-tenant SQLite triage stores (`data/tenants/<tenant>/triage.db`). Point them at a writable, backed-up volume. |
+| Studio is local-only | `npm run studio` serves an unauthenticated dashboard — bind it to localhost or front it with an authenticating reverse proxy (see [SECURITY.md](../SECURITY.md)). |
 
 ## Building and embedding
 
@@ -75,6 +76,18 @@ Never bake secrets into images.
 - Worst-case wall time per step ≈ gateway timeout (120 s default), so
   `MAX_STEPS × step_time` bounds a run. Tune `MAX_STEPS` + `budgetTokens`
   together rather than letting either go unbounded.
+
+## Persistence and state
+
+| Artifact | Location | Notes |
+| --- | --- | --- |
+| Run records | `data/runs.jsonl` (configurable via `RunTracer` options) | Append-only JSONL; one line per run. |
+| Triage state | `data/tenants/<tenantId>/triage.db` | SQLite: processed messages, checkpoints, `triage_runs`, `run_events`. |
+| Gmail credentials | `data/` account store | OAuth refresh tokens in plaintext JSON — protect the volume. |
+| Daemon lock | `<tenant>/daemon.lock` | Enforces one running daemon per tenant. |
+
+Back up the SQLite files and the account store together; deleting `data/`
+forces re-triage of already-processed mail and re-consent for Gmail accounts.
 
 ## Known ops pitfalls (from M1)
 

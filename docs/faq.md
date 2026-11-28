@@ -70,8 +70,8 @@ is server-side, so plan accordingly.
 Tools: plain `ToolDef` objects registered on any `ToolRegistry` — see
 [CONTRIBUTING.md](../CONTRIBUTING.md) ("Adding a tool"). Second agent: copy
 `agents/echo-ops/` — a system prompt, a tool list, and wiring; the runtime
-takes nothing more (SPEC §16.6). Mutating tools wait for the M5 approval-gate
-design.
+takes nothing more (SPEC §16.6). Mutating tools set `mutating: true` and run
+behind the shipped `ToolApprovalHandler` gate plus a mutation budget.
 
 ## Is the tool interface compatible with MCP later?
 
@@ -81,15 +81,19 @@ Designed to be: `ToolDef` is transport-agnostic (name/schema/handler) and
 
 ## Where does cost accounting live?
 
-Tokens only today (`usage` on results/events; budgets are in tokens). USD
-conversion requires the gateway's pricing APIs and is planned for M3's tracer
+Tokens on results/events, and budgets are in tokens. `RunTracer` also attaches
+estimated USD cost per run from model pricing; exact invoice reconciliation
+still belongs to the gateway's usage APIs
 ([analytics.md](./analytics.md), [ROADMAP.md](../ROADMAP.md)).
 
 ## What do the tests check without a gateway?
 
-44 hermetic tests: config validation/aggregation, registry → OpenAI schema
-derivation, executor failure modes (never-throw contract), health
+223 hermetic tests across 18 files: config validation/aggregation, registry →
+OpenAI schema derivation, executor failure modes (never-throw contract), health
 fan-out/degraded aggregation, LLM wire normalization (effective model,
-`cache_info`, `reasoning_content` drop, request-ID minting), and loop stop
-conditions (final answer / abort / budget / MAX_STEPS / fatal error).
-Live behavior is exercised separately via `npm run smoke`.
+`cache_info`, `reasoning_content` drop, request-ID minting), loop stop
+conditions (final answer / abort / budget / MAX_STEPS / fatal error), approval
+gates and mutation budgets, run tracing and events, gateway diagnostics tools,
+the Gmail assistant workflow/policy/rollback, tenant SQLite stores, the daemon,
+Studio routes, and trajectory fixtures. Live behavior is exercised separately
+via `npm run smoke`.

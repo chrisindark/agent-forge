@@ -5,10 +5,13 @@ TypeScript for Node 20+. It runs agents against any OpenAI-compatible LLM
 endpoint, using **Echo Gate** (`http://localhost:8000`) as the reference
 gateway.
 
-**Status: M0 + M1 complete** — config, tool system, gateway client, LLM client,
-agent loop, and the first read-only agent (Echo Ops). A real tool-call round
-trip through Groq via Echo Gate was verified 2026-10-18. See
-[ROADMAP.md](./ROADMAP.md).
+**Status: M0–M6 shipped, M2 partial** — config, tool system, gateway client, LLM
+client, agent loop, run tracing, the Echo Ops read-only diagnostics agent, the
+Gmail assistant (triage, labeling, rollback, daemon), evaluations, and the
+embedded Studio control plane are all in the tree. Outstanding: three M2
+diagnostic tools (`list_usage`, `recall_diagnostics`, `rerank_check`) and the
+M5 prompt-injection review. See [ROADMAP.md](./ROADMAP.md) for milestone status
+and [docs/limitations.md](./docs/limitations.md) for known boundaries.
 
 ## What it gives you
 
@@ -26,8 +29,10 @@ Guiding principles:
 - **Harness first, agents second.** The runtime is provider-agnostic; Echo Gate
   is just the first target, with its niceties (`cache_info`, `service_name`)
   isolated in an adapter layer.
-- **Read-only before mutating.** The first agent only reads. Mutating tools come
-  later behind an approval gate.
+- **Read-only before mutating.** Echo Ops is strictly read-only. The Gmail
+  assistant's mutating tools (`create_label`, `apply_label`, `mark_email_read`,
+  `mark_email_unread`) declare `mutating: true` and run behind an approval gate
+  and a per-run mutation budget.
 - **Deterministic tool boundaries, probabilistic reasoning.** Tool schemas and
   outputs are strictly typed; the model's tool choice is what we evaluate.
 
@@ -37,8 +42,16 @@ Guiding principles:
 - **Never-throwing tool execution:** Bounded tool execution returning structured `ToolOutcome` objects without throwing.
 - **OpenAI-compatible LLM client:** Chat completion transport with effective-model read-back, request ID minting (`af-<uuid>`), and gateway metadata capture.
 - **Agent reasoning loop:** Multi-turn tool execution loop with priority stop conditions (final answer, abort, token budget, max steps).
-- **Gateway client transport:** HTTP transport adapter for Echo Gate with API key injection, retry handling, and typed error taxonomy.
+- **Gateway client transport:** HTTP transport adapter for Echo Gate with API key injection, `Retry-After` extraction for callers, and a typed error taxonomy.
 - **Environment configuration validation:** Strict Zod schema validating and aggregating environment configuration.
+- **Run tracing and cost accounting:** JSONL run records capturing per-step latency, token usage, `cache_info`, and estimated cost.
+- **Gateway diagnostics toolset:** Read-only Echo Ops tools over gateway traces, analytics dashboards, and latency reports.
+- **Gmail assistant agent:** Batch triage workflow with deterministic safety policy, label management, and rollback.
+- **Mutating-tool approval gates:** `ToolApprovalHandler` review plus per-run mutation budgets for write-capable tools.
+- **Embedded Studio control plane:** Local web dashboard for triage runs, approval review, scheduling, and trace inspection.
+- **Trajectory evaluations:** Deterministic fixture replay asserting tool sequences and arguments without live network I/O.
+- **Tenant-isolated SQLite audit store:** Per-tenant triage state with message deduplication, checkpoints, and event persistence.
+- **Continuous daemon runner:** Interval polling with exponential backoff, tenant lockfile, and cooperative shutdown.
 
 ## Quickstart
 
@@ -60,21 +73,30 @@ reference: [CONFIGURATION.md](./CONFIGURATION.md).
 src/
   core/            provider-agnostic runtime (types, config, loop, tools, errors)
     gateway/       typed HTTP client (transport adapter)
-    tools/         registry + executor
+    tools/         registry + executor (approval gates, mutation budget)
+    tracing/       run records, AgentEvent stream, correlation, cost estimation
     llm-client.ts  OpenAI-compatible chat client
     agent-loop.ts  the tool-calling loop
-  agents/echo-ops/ first agent: prompt + tool binding + wiring
-  tools/gateway/   Echo Ops toolset (grows per milestone)
+  agents/
+    echo-ops/      read-only gateway diagnostics agent
+    gmail-assistant/ triage workflow, policy, labels, rollback, daemon, storage
+  tools/
+    gateway/       Echo Ops toolset (health, traces, analytics)
+    gmail/         Gmail API client + read/mutating tools
+  server/          embedded Studio control plane + dashboard
+  evals/           classification and trajectory evaluation harness
+scripts/           CLI entry points (studio, daemon, evals, rollback, coverage gate)
 tests/             hermetic vitest suites (mock fetch / fake LLM)
-docs/              topical documentation + ADRs
-examples/          runnable examples (in progress)
+docs/              topical documentation, ADRs, capability evidence
+examples/          runnable examples index
 ```
 
 ## Documentation
 
 | Document | Purpose |
 | --- | --- |
-| [ROADMAP.md](./ROADMAP.md) | Milestones M0–M5, status, open questions |
+| [ROADMAP.md](./ROADMAP.md) | Milestones M0–M6, status, open questions |
+| [docs/limitations.md](./docs/limitations.md) | Known gaps, deferred capabilities, intentional boundaries |
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | Layers, module responsibilities, identifier model, invariants |
 | [CONFIGURATION.md](./CONFIGURATION.md) | Every environment variable, defaults, precedence |
 | [DEVELOPMENT.md](./DEVELOPMENT.md) | Setup, scripts, ESM conventions, testing approach |
