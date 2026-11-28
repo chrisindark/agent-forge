@@ -5,13 +5,12 @@ TypeScript for Node 20+. It runs agents against any OpenAI-compatible LLM
 endpoint, using **Echo Gate** (`http://localhost:8000`) as the reference
 gateway.
 
-**Status: M0–M6 shipped, M2 partial** — config, tool system, gateway client, LLM
-client, agent loop, run tracing, the Echo Ops read-only diagnostics agent, the
-Gmail assistant (triage, labeling, rollback, daemon), evaluations, and the
-embedded Studio control plane are all in the tree. Outstanding: three M2
-diagnostic tools (`list_usage`, `recall_diagnostics`, `rerank_check`) and the
-M5 prompt-injection review. See [ROADMAP.md](./ROADMAP.md) for milestone status
-and [docs/limitations.md](./docs/limitations.md) for known boundaries.
+**Status: M0–M6 shipped** — config, tool system, gateway client, LLM client,
+agent loop, run tracing, the full nine-tool Echo Ops read-only diagnostics
+catalog, the Gmail assistant (triage, labeling, rollback, daemon), evaluations,
+and the embedded Studio control plane are all in the tree. Outstanding: the M5
+prompt-injection review. See [ROADMAP.md](./ROADMAP.md) for milestone status and
+[docs/limitations.md](./docs/limitations.md) for known boundaries.
 
 ## What it gives you
 
@@ -45,7 +44,7 @@ Guiding principles:
 - **Gateway client transport:** HTTP transport adapter for Echo Gate with API key injection, `Retry-After` extraction for callers, and a typed error taxonomy.
 - **Environment configuration validation:** Strict Zod schema validating and aggregating environment configuration.
 - **Run tracing and cost accounting:** JSONL run records capturing per-step latency, token usage, `cache_info`, and estimated cost.
-- **Gateway diagnostics toolset:** Read-only Echo Ops tools over gateway traces, analytics dashboards, and latency reports.
+- **Gateway diagnostics toolset:** Read-only Echo Ops tools over gateway traces, analytics dashboards, latency reports, LLM usage/spend rows, and cache-retrieval/rerank diagnostics.
 - **Gmail assistant agent:** Batch triage workflow with deterministic safety policy, label management, and rollback.
 - **Mutating-tool approval gates:** `ToolApprovalHandler` review plus per-run mutation budgets for write-capable tools.
 - **Embedded Studio control plane:** Local web dashboard for triage runs, approval review, scheduling, and trace inspection.
@@ -81,7 +80,7 @@ src/
     echo-ops/      read-only gateway diagnostics agent
     gmail-assistant/ triage workflow, policy, labels, rollback, daemon, storage
   tools/
-    gateway/       Echo Ops toolset (health, traces, analytics)
+    gateway/       Echo Ops toolset (health, traces, analytics, retrieval)
     gmail/         Gmail API client + read/mutating tools
   server/          embedded Studio control plane + dashboard
   evals/           classification and trajectory evaluation harness

@@ -12,7 +12,12 @@ import {
 import {
   createCacheDashboardTool,
   createLatencyReportTool,
+  createListUsageTool,
 } from "../../tools/gateway/analytics.js";
+import {
+  createRecallDiagnosticsTool,
+  createRerankCheckTool,
+} from "../../tools/gateway/retrieval.js";
 
 export function createEchoOpsTools(client: GatewayClient): ToolDef<any>[] {
   return [
@@ -22,5 +27,8 @@ export function createEchoOpsTools(client: GatewayClient): ToolDef<any>[] {
     createGetTraceByHashTool(client),
     createCacheDashboardTool(client),
     createLatencyReportTool(client),
+    createListUsageTool(client),
+    createRecallDiagnosticsTool(client),
+    createRerankCheckTool(client),
   ];
 }

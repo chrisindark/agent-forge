@@ -10,7 +10,13 @@ import {
 import {
   createCacheDashboardTool,
   createLatencyReportTool,
+  createListUsageTool,
 } from "../src/tools/gateway/analytics.js";
+import {
+  createRecallDiagnosticsTool,
+  createRerankCheckTool,
+} from "../src/tools/gateway/retrieval.js";
+import { createEchoOpsTools } from "../src/agents/echo-ops/tools.js";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -20,7 +26,7 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 function mockFetch(routes: Record<string, Response>): typeof fetch {
-  return vi.fn(async (input: string | URL | Request) => {
+  return vi.fn(async (input: string | URL | Request, _init?: RequestInit) => {
     const url = String(input);
     const match = Object.entries(routes).find(([path]) => url.includes(path));
     if (!match) return new Response("not found", { status: 404 });
@@ -134,6 +140,103 @@ describe("M2 diagnostic tools", () => {
     expect(outcome.ok).toBe(true);
     const url = (fetchImpl as any).mock.calls[0][0] as string;
     expect(url).toContain("/api/v1/analytics/latency");
+  });
+
+  it("list_usage passes the window and normalizes rows", async () => {
+    const fetchImpl = mockFetch({
+      "/api/v1/llm-usage/": jsonResponse(200, { items: [{ model: "m", cost_usd: 0.01 }] }),
+    });
+    const client = new GatewayClient({ baseUrl: "http://gw", apiKey: "k", fetchImpl });
+    const registry = new ToolRegistry().register(createListUsageTool(client));
+    const outcome = await new ToolExecutor(registry).run(
+      {
+        id: "c1",
+        type: "function",
+        function: {
+          name: "list_usage",
+          arguments: JSON.stringify({
+            start_time: "2026-11-01T00:00:00Z",
+            end_time: "2026-11-28T00:00:00Z",
+            limit: 10,
+          }),
+        },
+      },
+      { runId: "t" },
+    );
+    expect(outcome.ok).toBe(true);
+    const result = outcome.result as { usage: unknown[]; count: number };
+    expect(result.count).toBe(1);
+    const url = (fetchImpl as any).mock.calls[0][0] as string;
+    expect(url).toContain("/api/v1/llm-usage/");
+    expect(url).toContain("start_time=2026-11-01T00");
+    expect(url).toContain("limit=10");
+  });
+
+  it("recall_diagnostics posts model and messages to exact-search", async () => {
+    const fetchImpl = mockFetch({
+      "/api/v1/chat/completions/exact-search": jsonResponse(200, {
+        results: [{ exact_hash: "h1", similarity: 1 }],
+      }),
+    });
+    const client = new GatewayClient({ baseUrl: "http://gw", apiKey: "k", fetchImpl });
+    const registry = new ToolRegistry().register(createRecallDiagnosticsTool(client));
+    const messages = [{ role: "user", content: "why is my invoice late?" }];
+    const outcome = await new ToolExecutor(registry).run(
+      {
+        id: "c1",
+        type: "function",
+        function: {
+          name: "recall_diagnostics",
+          arguments: JSON.stringify({ model: "openai/gpt-oss-20b", messages }),
+        },
+      },
+      { runId: "t" },
+    );
+    expect(outcome.ok).toBe(true);
+    expect((outcome.result as { count: number }).count).toBe(1);
+    const [url, init] = (fetchImpl as any).mock.calls[0];
+    expect(String(url)).toContain("/api/v1/chat/completions/exact-search");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body)).toEqual({ model: "openai/gpt-oss-20b", messages });
+  });
+
+  it("rerank_check posts query and candidates", async () => {
+    const fetchImpl = mockFetch({
+      "/api/v1/verifier/predict/rerank": jsonResponse(200, { ranking: [{ index: 1, score: 0.9 }] }),
+    });
+    const client = new GatewayClient({ baseUrl: "http://gw", apiKey: "k", fetchImpl });
+    const registry = new ToolRegistry().register(createRerankCheckTool(client));
+    const outcome = await new ToolExecutor(registry).run(
+      {
+        id: "c1",
+        type: "function",
+        function: {
+          name: "rerank_check",
+          arguments: JSON.stringify({ query: "refund policy", candidates: ["a", "b"] }),
+        },
+      },
+      { runId: "t" },
+    );
+    expect(outcome.ok).toBe(true);
+    expect((outcome.result as { count: number }).count).toBe(1);
+    const [url, init] = (fetchImpl as any).mock.calls[0];
+    expect(String(url)).toContain("/api/v1/verifier/predict/rerank");
+    expect(JSON.parse(init.body)).toEqual({ query: "refund policy", candidates: ["a", "b"] });
+  });
+
+  it("binds the full nine-tool catalog to Echo Ops", () => {
+    const client = new GatewayClient({ baseUrl: "http://gw", apiKey: "k", fetchImpl: mockFetch({}) });
+    expect(createEchoOpsTools(client).map((tool) => tool.name).sort()).toEqual([
+      "cache_dashboard",
+      "gateway_health",
+      "get_trace",
+      "get_trace_by_hash",
+      "latency_report",
+      "list_traces",
+      "list_usage",
+      "recall_diagnostics",
+      "rerank_check",
+    ]);
   });
 
   it("propagates gateway errors as tool_error (never throws)", async () => {

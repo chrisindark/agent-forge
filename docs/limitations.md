@@ -28,7 +28,6 @@ Every run's `AgentEvent` stream is persisted to the tenant DB (`run_events`) via
 
 - **Streaming Completions:** Real-time token streaming in the agent loop is deferred until Echo Gate streaming contracts are finalized.
 - **Gateway v2 Mutating Tools:** `create_api_key`, `revoke_api_key`, `queue_evaluation`, and `calculate_costs` are unshipped; they must adopt the existing approval gate and mutation budget.
-- **M2 Tool Catalog Remainder:** `list_usage`, `recall_diagnostics`, and the optional `rerank_check` are not implemented.
 - **Prompt-Injection Red-Team Review (M5):** Structured injection testing over system prompts, tool messages, and fixtures is not yet automated; protections today are the data-not-instructions convention documented in `SECURITY.md`.
 - **NestJS Server Surface (ADR 0004):** The harness core remains plain TypeScript; NestJS is deferred for a potential future server-side control plane.
 

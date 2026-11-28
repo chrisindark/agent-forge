@@ -1,7 +1,7 @@
 /**
- * Echo Gate analytics tools (M2): cache_dashboard, latency_report.
+ * Echo Gate analytics tools (M2): cache_dashboard, latency_report, list_usage.
  *
- * Read-only wrappers over `/api/v1/analytics/...`.
+ * Read-only wrappers over `/api/v1/analytics/...` and `/api/v1/llm-usage/`.
  */
 import { z } from "zod";
 import type { ToolDef } from "../../core/types.js";
@@ -18,6 +18,16 @@ function buildQuery(params: Record<string, string | number | boolean | undefined
 }
 
 const TimeRangeArg = z.string().optional().describe("Time window for the report (e.g. 24h, 7d).");
+
+/** Accept either a bare array or the common envelope shapes the gateway uses. */
+function extractRows(data: unknown, keys: string[]): unknown[] {
+  if (Array.isArray(data)) return data;
+  for (const key of keys) {
+    const value = (data as Record<string, unknown> | null)?.[key];
+    if (Array.isArray(value)) return value;
+  }
+  return [];
+}
 
 // ---------- cache_dashboard ----------
 const CacheDashboardArgs = z.object({
@@ -59,6 +69,41 @@ export function createLatencyReportTool(client: GatewayClient): ToolDef<LatencyR
       const query = buildQuery({ time_range: args.time_range });
       const report = await client.get<unknown>(`/api/v1/analytics/latency${query}`, ctx.signal);
       return { report };
+    },
+  };
+}
+
+// ---------- list_usage ----------
+const ListUsageArgs = z.object({
+  start_time: z
+    .string()
+    .optional()
+    .describe("Start of the window (ISO-8601 timestamp, e.g. 2026-11-01T00:00:00Z)."),
+  end_time: z
+    .string()
+    .optional()
+    .describe("End of the window (ISO-8601 timestamp, e.g. 2026-11-28T00:00:00Z)."),
+  limit: z.number().int().positive().max(1000).optional().default(50).describe("Max usage rows to return."),
+});
+
+export type ListUsageArgs = z.infer<typeof ListUsageArgs>;
+
+export function createListUsageTool(client: GatewayClient): ToolDef<ListUsageArgs> {
+  return {
+    name: "list_usage",
+    description:
+      "List Echo Gate LLM usage/spend rows (one per billed call: model, tokens, cost, timestamp) for a " +
+      "start/end window. This is the historical usage record; for aggregates use cache_dashboard. Read-only.",
+    schema: ListUsageArgs,
+    handler: async (args: ListUsageArgs, ctx: any) => {
+      const query = buildQuery({
+        start_time: args.start_time,
+        end_time: args.end_time,
+        limit: args.limit,
+      });
+      const data = await client.get<unknown>(`/api/v1/llm-usage/${query}`, ctx.signal);
+      const usage = extractRows(data, ["usage", "items", "rows", "data", "results"]);
+      return { usage, count: usage.length };
     },
   };
 }

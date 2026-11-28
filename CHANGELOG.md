@@ -6,16 +6,18 @@ All notable changes to agent-forge are documented here. Format based on
 
 ## [Unreleased]
 
-Milestone work landed since 0.1.0 but not yet cut as a release: M3, M4, M6,
-partial M2, and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
+Milestone work landed since 0.1.0 but not yet cut as a release: M2, M3, M4, M6,
+and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 
 ### Added
 
-- **M2 (partial)** — read-only Echo Ops diagnostics tools `list_traces`,
-  `get_trace`, `get_trace_by_hash` (`src/tools/gateway/traces.ts`) and
-  `cache_dashboard`, `latency_report` (`src/tools/gateway/analytics.ts`),
-  bound in `src/agents/echo-ops/tools.ts`. `list_usage`,
-  `recall_diagnostics`, and `rerank_check` remain unimplemented.
+- **M2** — the full nine-tool read-only Echo Ops diagnostics catalog:
+  `list_traces`, `get_trace`, `get_trace_by_hash` (`src/tools/gateway/traces.ts`);
+  `cache_dashboard`, `latency_report`, `list_usage`
+  (`src/tools/gateway/analytics.ts`); `recall_diagnostics`, `rerank_check`
+  (`src/tools/gateway/retrieval.ts`); and `gateway_health`. The two retrieval
+  tools are POST + read-only, so `GatewayClient` gained a `post()` helper.
+  Bindings live in `src/agents/echo-ops/tools.ts`.
 - **M3** — `RunTracer` JSONL run records with per-step latency, token usage,
   `cache_info`, and cost estimates (`src/core/tracing/`); `AgentEvent` stream
   with sanitized payloads; run↔trace correlation; `npm run inspect:runs`.

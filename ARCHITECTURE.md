@@ -54,7 +54,8 @@ src/
   tools/gateway/
     health.ts               gateway_health tool
     traces.ts               list_traces / get_trace / get_trace_by_hash
-    analytics.ts            cache_dashboard / latency_report
+    analytics.ts            cache_dashboard / latency_report / list_usage
+    retrieval.ts            recall_diagnostics / rerank_check
 ```
 
 Dependency direction (enforced by convention and the layer comment in

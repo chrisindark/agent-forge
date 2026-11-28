@@ -63,6 +63,24 @@ export class GatewayClient {
     return this.request<T>(path, { method: "GET" }, signal);
   }
 
+  /**
+   * POST a JSON body with auth headers and GatewayError mapping.
+   *
+   * Used by the read-only retrieval diagnostics that the gateway exposes as
+   * POST endpoints (`exact-search`, verifier rerank).
+   */
+  async post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+    return this.request<T>(
+      path,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      signal,
+    );
+  }
+
   async request<T>(
     path: string,
     init: RequestInit,

@@ -17,6 +17,7 @@ export * from "./core/tracing/index.js";
 export * from "./tools/gateway/health.js";
 export * from "./tools/gateway/traces.js";
 export * from "./tools/gateway/analytics.js";
+export * from "./tools/gateway/retrieval.js";
 export * from "./tools/gmail/index.js";
 export * from "./agents/echo-ops/agent.js";
 export * from "./agents/echo-ops/prompt.js";

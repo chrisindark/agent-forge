@@ -233,7 +233,7 @@ flowchart TD
 
     subgraph EchoOpsAgent["Agent 1: Echo Ops (Gateway Specialist)"]
         P1["Prompt: 'You are an ops engineer diagnosing Echo Gate'"]
-        T1["Tools: gateway_health, list_traces, cache_dashboard"]
+        T1["Tools: gateway_health, traces, analytics, usage, retrieval"]
     end
 
     subgraph FutureAgent["Agent 2: (Example: Code Reviewer or SQL Agent)"]
@@ -282,7 +282,7 @@ Track what exists today vs. what is on the roadmap:
 | :--- | :--- | :--- |
 | **M0 Scaffold** (Config, Registry, Executor, Health Tool) | ✅ Ready | [src/core/config.ts](../src/core/config.ts), [src/core/tools/](../src/core/tools/registry.ts) |
 | **M1 Loop & LLM Client** (Chat loop, Echo Ops agent) | ✅ Ready | [src/core/agent-loop.ts](../src/core/agent-loop.ts), [src/agents/echo-ops/](../src/agents/echo-ops/agent.ts) |
-| **M2 Full Read-Only Toolset** (Trace forensics, cache metrics) | ⬜ Next | [src/tools/gateway/](../src/tools/gateway/health.ts) (needs `list_traces`, `latency_report`, etc.) |
+| **M2 Full Read-Only Toolset** (Trace forensics, cache metrics, usage, retrieval) | ✅ Shipped — 9/9 tools | [src/tools/gateway/](../src/tools/gateway/) |
 | **M3 Run Tracing & CLI** (JSONL log recorder, CLI command) | ⬜ Planned | Planned for `src/cli/` and run event sinks |
 | **M4 Evals & CI** (Hermetic prompt replay benchmarks) | ⬜ Planned | Planned for test harness |
 | **M5 Hardening & Mutating Tools** (Approval gates) | ⬜ Planned | Approval gate wrapper for write actions |

@@ -4,7 +4,8 @@ Two different data sources, two different jobs:
 
 1. **Gateway analytics** — Echo Gate's own aggregate views, consumed through the
    shipped diagnostics tools (`cache_dashboard`, `latency_report`,
-   `list_traces`, `get_trace`, `get_trace_by_hash`).
+   `list_usage`, `list_traces`, `get_trace`, `get_trace_by_hash`,
+   `recall_diagnostics`, `rerank_check`).
 2. **Run records** — what *this* harness records about its own runs, written as
    JSONL by `RunTracer` (`src/core/tracing/run-tracer.ts`).
 
@@ -18,6 +19,8 @@ Endpoints the harness consumes (SPEC §3.1 / §9):
 | `latency_report` | `GET /api/v1/analytics/latency` | latency distributions per `time_range` |
 | `list_usage` | `GET /api/v1/llm-usage/` | spend/historical usage rows (`start_time`, `end_time`, `limit`) |
 | `list_traces` | `GET /api/v1/gateway-requests/` | filter by `routing_decision`, `min_latency_ms`, `has_error`, `evaluation_status`, `time_range`, `limit` |
+| `recall_diagnostics` | `POST /api/v1/chat/completions/exact-search` | would this prompt hit the cache? (`model`, `messages`) |
+| `rerank_check` | `POST /api/v1/verifier/predict/rerank` | verifier ranking/scores for a query against candidates (`query`, `candidates`) |
 | `get_trace` / `get_trace_by_hash` | `.../gateway-requests/{id}` / `/by-hash/{hash}` | one trace: latency breakdown, routing decision, where time went |
 
 Echo Ops capabilities built **on** those tools (v1, read-only): trace
@@ -63,8 +66,8 @@ appendFileSync("runs.jsonl",
 - Durable run↔trace join: `cache_info.exact_hash` →
   `/gateway-requests/by-hash/{hash}` (request-ID-only joins don't survive
   current gateway behavior; see ADR 0002).
-- Estimated cost comes from local model pricing; exact invoice reconciliation
-  still requires the gateway's `/api/v1/llm-usage/` endpoints.
+- Estimated cost comes from local model pricing; for exact invoice numbers use
+  the `list_usage` tool, which reads the gateway's `/api/v1/llm-usage/` rows.
 
 ## A note on `exact_hash` joins (M1 finding)
 

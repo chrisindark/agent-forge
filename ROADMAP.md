@@ -12,7 +12,7 @@ for shipped milestones lives in [CHANGELOG.md](./CHANGELOG.md).
 | **M0** — scaffold | TS config, env loading (zod), `ToolRegistry`/`ToolExecutor`, `GatewayClient`, `gateway_health` tool, hermetic smoke tests | ✅ Complete (2026-10-18) |
 | **M1** — LLM client + loop | `LlmClient` (per-call `X-Request-ID`, effective-model read-back, `cache_info`/`X-Cache` capture, no streaming), `runAgent` loop, Echo Ops agent definition, live round-trip verification via Groq | ✅ Complete (2026-10-18) |
 | **Gmail Assistant** (Phases 1–7) | Factory skeleton, OAuth2 client, classification schema (Ollama/Qwen), Gmail tools (`list_emails`, `get_email`, `list_labels`, `create_label`, `apply_label`), batch triage workflow, Phase 6 inbox safety policy, Phase 7 SQLite deduplication (`< 0.1ms`), tenant isolation, checkpoint resumption, and CLI runner (`scripts/cleanup-inbox.ts`) | ✅ Complete (2026-11-11) |
-| **M2** — full toolset | Registry + executor at scale; complete read-only Echo Ops diagnostic catalog (table below) | 🟨 Partial — 6 of 9 tools shipped (`list_usage`, `recall_diagnostics`, `rerank_check` outstanding) |
+| **M2** — full toolset | Registry + executor at scale; complete read-only Echo Ops diagnostic catalog (table below) | ✅ Complete — 9 of 9 tools shipped (2026-11-28) |
 | **M3** — run tracing + storage | RunTracer (capture `cache_info`/usage/cost), JSONL run records, `X-Request-ID` correlation plumbing, CLI inspection tool (`scripts/inspect-runs.ts`), tenant-isolated SQLite store | ✅ Complete (2026-11-11) |
 | **M4** — evals + CI | Trajectory assertions, recorded fixtures in CI, separate live-smoke job | ✅ Complete (2026-11-11) |
 | **M5** — hardening | Budget/max-step guards, 429/402 handling, prompt-injection review, mutation budget + approval gate (v2 tools) | 🟨 Partial — guards, 429 backoff, approval gates and mutation budget shipped; prompt-injection red-team review outstanding |
@@ -37,9 +37,10 @@ against real tests and exports by the doc-drift guard.
 | `recall_diagnostics`        | `POST /api/v1/chat/completions/exact-search`  | `model`, `messages`                                                                           |
 | `rerank_check` _(optional)_ | `POST /api/v1/verifier/predict/rerank`        | `query`, `candidates`                                                                         |
 
-Shipped so far: `gateway_health`, `list_traces`, `get_trace`, `get_trace_by_hash`,
-`cache_dashboard`, `latency_report`. Outstanding: `list_usage`,
-`recall_diagnostics`, `rerank_check` (optional). Binding lives in
+All nine are shipped: `gateway_health`, `list_traces`, `get_trace`,
+`get_trace_by_hash`, `cache_dashboard`, `latency_report`, `list_usage`,
+`recall_diagnostics`, and the once-optional `rerank_check`. Every tool is
+read-only and reaches the gateway only through `GatewayClient`. Binding lives in
 `src/agents/echo-ops/tools.ts`.
 
 ## M4 evaluation approach (originally SPEC §13)

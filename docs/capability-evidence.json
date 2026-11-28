@@ -76,7 +76,7 @@
       "id": "gateway-diagnostics",
       "readmeCapability": "Gateway diagnostics toolset:",
       "doc": "README.md",
-      "claim": "Read-only Echo Ops tools over gateway traces, analytics dashboards, and latency reports.",
+      "claim": "Read-only Echo Ops tools over gateway traces, analytics dashboards, latency reports, LLM usage/spend rows, and cache-retrieval/rerank diagnostics.",
       "source": "src/tools/gateway/traces.ts",
       "export": "createListTracesTool",
       "test": "tests/gateway-diagnostic.test.ts",
