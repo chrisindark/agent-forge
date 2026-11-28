@@ -4,6 +4,8 @@
  * Implements unattended background execution:
  * - Configurable interval polling (default 5m) with exponential backoff on errors.
  * - Single-instance file lock to prevent concurrent daemon processes per tenant.
+ * - Overlap guard: at most one triage iteration runs at a time inside a runner, so manual
+ *   runOnce() calls cannot interleave with the polling loop.
  * - Graceful lifecycle management: handles SIGINT/SIGTERM, honors AbortSignal, and cleans up lockfiles.
  * - Opt-in read status management and policy-governed archiving.
  */
@@ -82,6 +84,17 @@ export class DaemonLockError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "DaemonLockError";
+  }
+}
+
+/**
+ * Raised when an iteration is requested while this runner is already running one
+ * (polling loop, manual run, or shutdown in progress).
+ */
+export class DaemonBusyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DaemonBusyError";
   }
 }
 
@@ -181,7 +194,14 @@ export class DaemonRunner {
    */
   async start(once = false): Promise<void> {
     if (this.state === "running" || this.state === "sleeping") {
-      return;
+      // Already polling: join the running loop rather than starting a second one.
+      return this.runPromise;
+    }
+
+    if (this.state === "stopping") {
+      throw new DaemonBusyError(
+        `Cannot start daemon for tenant "${this.tenantId}" while it is shutting down.`,
+      );
     }
 
     if (this.singleInstanceLock) {
@@ -199,9 +219,17 @@ export class DaemonRunner {
    * Executes a single triage iteration immediately without entering a recurring loop.
    */
   async runOnce(): Promise<CleanupRunReport> {
+    if (this.state === "running" || this.state === "sleeping" || this.state === "stopping") {
+      throw new DaemonBusyError(
+        `Cannot run a manual iteration for tenant "${this.tenantId}": daemon is ${this.state}.`,
+      );
+    }
+
     if (this.singleInstanceLock) {
       this.acquireLock();
     }
+
+    const previousState = this.state;
     try {
       this.startedAt = this.startedAt ?? new Date().toISOString();
       return await this.executeIteration();
@@ -209,6 +237,8 @@ export class DaemonRunner {
       if (this.singleInstanceLock) {
         this.releaseLock();
       }
+      // Restore the pre-run state unless a concurrent stop() owns the transition.
+      this.restoreStateIfRunning(previousState);
     }
   }
 
@@ -372,6 +402,21 @@ export class DaemonRunner {
         resolve();
       }, ms);
     });
+  }
+
+  /**
+   * Restores the state captured before a manual run, unless a concurrent stop()
+   * already moved the daemon out of `running`. Read through a method so callers are
+   * not narrowed by an earlier control-flow check.
+   */
+  private restoreStateIfRunning(previousState: DaemonState): void {
+    if (this.currentState() === "running") {
+      this.transitionState(previousState);
+    }
+  }
+
+  private currentState(): DaemonState {
+    return this.state;
   }
 
   private transitionState(newState: DaemonState): void {

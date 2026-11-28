@@ -1036,6 +1036,11 @@ as `run.started` / `llm.call` / `run.finished` envelope events.
 ## Continuous service daemon (Phase 8B)
 
 The daemon runner (`src/agents/gmail-assistant/daemon.ts` and `scripts/daemon.ts`) enables autonomous, interval-based inbox triage in headless environments (e.g. systemd, launchd, Docker, cron) with single-instance lockfile enforcement and cooperative lifecycle management.
+A per-runner overlap guard keeps at most one triage iteration in flight: a second
+`start()` attaches to the live loop instead of resolving early, `start()` during
+shutdown and `runOnce()` against a `running`/`sleeping`/`stopping` daemon are
+refused with `DaemonBusyError`, and a manual run restores the pre-run state and
+releases the tenant lockfile when it settles.
 
 ```ts
 export type DaemonState = "idle" | "running" | "sleeping" | "stopping" | "stopped";
@@ -1084,6 +1089,7 @@ export interface DaemonStatus {
 }
 
 export class DaemonLockError extends Error {}
+export class DaemonBusyError extends Error {}
 
 export class DaemonRunner {
   constructor(agent: GmailAssistantAgent, options?: DaemonOptions);

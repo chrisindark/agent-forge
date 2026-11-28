@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   DaemonRunner,
   DaemonLockError,
+  DaemonBusyError,
   createDaemonRunner,
 } from "../src/agents/gmail-assistant/daemon.js";
 import type { GmailAssistantAgent } from "../src/agents/gmail-assistant/agent.js";
@@ -142,6 +143,99 @@ describe("Gmail Assistant DaemonRunner (Phase 8B)", () => {
     expect(status.failedRuns).toBe(1);
     expect(status.consecutiveErrors).toBe(1);
     expect(status.lastError).toContain("Rate limit exceeded 429");
+  });
+
+  it("refuses to overlap iterations while a manual run is in flight", async () => {
+    const base = mockCleanupInbox.getMockImplementation()!;
+    let releaseRun: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    mockCleanupInbox.mockImplementationOnce(async (opts?: any) => {
+      await gate;
+      return base(opts);
+    });
+
+    const daemon = new DaemonRunner(mockAgent, {
+      dataDir: tempDir,
+      tenantId: "overlap-tenant",
+    });
+
+    const first = daemon.runOnce();
+    await vi.waitFor(() => expect(mockCleanupInbox).toHaveBeenCalledTimes(1));
+    expect(daemon.getStatus().state).toBe("running");
+
+    await expect(daemon.runOnce()).rejects.toThrow(DaemonBusyError);
+    expect(mockCleanupInbox).toHaveBeenCalledTimes(1);
+
+    releaseRun!();
+    const report = await first;
+
+    expect(report.ok).toBe(true);
+    expect(mockCleanupInbox).toHaveBeenCalledTimes(1);
+    // State and lock return to their pre-run values once the iteration settles.
+    expect(daemon.getStatus().state).toBe("idle");
+    expect(daemon.getStatus().totalRuns).toBe(1);
+    expect(existsSync(join(tempDir, "tenants", "overlap-tenant", "daemon.lock"))).toBe(false);
+  });
+
+  it("refuses runOnce() while the polling loop is sleeping", async () => {
+    const daemon = new DaemonRunner(mockAgent, {
+      dataDir: tempDir,
+      tenantId: "busy-tenant",
+      intervalMs: 10_000,
+    });
+
+    const loopPromise = daemon.start();
+    await vi.waitFor(() => expect(daemon.getStatus().state).toBe("sleeping"));
+
+    await expect(daemon.runOnce()).rejects.toThrow(DaemonBusyError);
+    expect(mockCleanupInbox).toHaveBeenCalledTimes(1);
+
+    await daemon.stop();
+    await loopPromise;
+    expect(daemon.getStatus().state).toBe("stopped");
+  });
+
+  it("joins the existing loop when start() is called twice", async () => {
+    const daemon = new DaemonRunner(mockAgent, {
+      dataDir: tempDir,
+      tenantId: "join-tenant",
+      intervalMs: 10_000,
+    });
+
+    const first = daemon.start();
+
+    let secondSettled = false;
+    const second = daemon.start().then(() => {
+      secondSettled = true;
+    });
+
+    // The second start() attaches to the running loop instead of resolving immediately.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(secondSettled).toBe(false);
+    expect(["running", "sleeping"]).toContain(daemon.getStatus().state);
+
+    await daemon.stop();
+    await Promise.all([first, second]);
+    expect(mockCleanupInbox).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses start() while the daemon is shutting down", async () => {
+    const daemon = new DaemonRunner(mockAgent, {
+      dataDir: tempDir,
+      tenantId: "stopping-tenant",
+      intervalMs: 10_000,
+    });
+
+    const loopPromise = daemon.start();
+    const stopPromise = daemon.stop();
+
+    await expect(daemon.start()).rejects.toThrow(DaemonBusyError);
+
+    await stopPromise;
+    await loopPromise;
+    expect(daemon.getStatus().state).toBe("stopped");
   });
 
   it("enforces single-instance lock per tenant and rejects concurrent daemons", async () => {

@@ -50,6 +50,11 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 - **Operations & tooling** — continuous `DaemonRunner` with lockfile and
   exponential backoff (`npm run daemon`), gitleaks/coverage/doc-capability CI
   gates, `npm run docs:check`, and agent skills under `.agents/skills/`.
+- **Daemon overlap guard** — `DaemonRunner` now keeps at most one triage
+  iteration in flight: `runOnce()` against a `running`/`sleeping`/`stopping`
+  daemon rejects with `DaemonBusyError`, a second `start()` joins the existing
+  loop instead of resolving immediately, `start()` during shutdown is refused,
+  and a manual run restores its pre-run state and releases the tenant lock.
 - **Lint & format** — flat ESLint config (`eslint.config.js`) over every
   TypeScript file with Prettier (`eslint-config-prettier`) driving style from
   `.prettierrc.json` / `.prettierignore`; `npm run lint`, `lint:fix`, `format`,
@@ -63,7 +68,7 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 
 ### Changed
 
-- Hermetic suite grew from 44 tests in 7 files to **258 tests in 20 files**.
+- Hermetic suite grew from 44 tests in 7 files to **262 tests in 20 files**.
 - `npm run check` is now the documented aggregate gate
   (`typecheck && test && build && docs:check`).
 
