@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ToolRegistry } from "../src/core/tools/registry.js";
 import { ToolExecutor } from "../src/core/tools/executor.js";
@@ -104,4 +104,106 @@ describe("ToolExecutor", () => {
     const outcome = await executor.run(call("add", { a: 1, b: 1 }), ctx);
     expect(outcome.error?.code).toBe("timeout");
   }, 1_000);
+
+  describe("M5 Hardening: Mutation Budget & Approval Gates", () => {
+    function mutatingTool() {
+      return {
+        name: "delete_item",
+        description: "Mutating delete action",
+        mutating: true,
+        schema: z.object({ id: z.string() }),
+        handler: async ({ id }: { id: string }) => ({ deleted: id }),
+      } satisfies ToolDef<{ id: string }>;
+    }
+
+    it("enforces mutation budget and rejects when budget is exceeded", async () => {
+      const registry = new ToolRegistry().register(mutatingTool());
+      const executor = new ToolExecutor(registry, { mutationBudget: 1 });
+
+      // First mutating call succeeds
+      const outcome1 = await executor.run(call("delete_item", { id: "item-1" }), ctx);
+      expect(outcome1.ok).toBe(true);
+      expect(outcome1.result).toEqual({ deleted: "item-1" });
+      expect(executor.getMutationsExecuted()).toBe(1);
+
+      // Second mutating call exceeds budget
+      const outcome2 = await executor.run(call("delete_item", { id: "item-2" }), ctx);
+      expect(outcome2.ok).toBe(false);
+      expect(outcome2.error?.code).toBe("mutation_budget_exceeded");
+      expect(outcome2.error?.message).toMatch(/Mutation budget exceeded/);
+      expect(executor.getMutationsExecuted()).toBe(1);
+    });
+
+    it("allows non-mutating tools even when mutation budget is 0", async () => {
+      const registry = new ToolRegistry().register(addTool()).register(mutatingTool());
+      const executor = new ToolExecutor(registry, { mutationBudget: 0 });
+
+      // Non-mutating tool succeeds
+      const outcomeRead = await executor.run(call("add", { a: 2, b: 2 }), ctx);
+      expect(outcomeRead.ok).toBe(true);
+      expect(outcomeRead.result).toEqual({ sum: 4 });
+
+      // Mutating tool rejected
+      const outcomeMut = await executor.run(call("delete_item", { id: "item-1" }), ctx);
+      expect(outcomeMut.ok).toBe(false);
+      expect(outcomeMut.error?.code).toBe("mutation_budget_exceeded");
+    });
+
+    it("rejects mutating calls when approval handler denies approval", async () => {
+      const registry = new ToolRegistry().register(mutatingTool());
+      const onDecision = vi.fn();
+      const executor = new ToolExecutor(registry, {
+        approvalHandler: async (req) => {
+          expect(req.toolName).toBe("delete_item");
+          expect(req.arguments).toEqual({ id: "protected-item" });
+          return false; // Denied
+        },
+        onApprovalDecision: onDecision,
+      });
+
+      const outcome = await executor.run(call("delete_item", { id: "protected-item" }), ctx);
+      expect(outcome.ok).toBe(false);
+      expect(outcome.error?.code).toBe("approval_rejected");
+      expect(outcome.error?.message).toMatch(/Approval denied/);
+      expect(onDecision).toHaveBeenCalledWith(
+        expect.objectContaining({ toolName: "delete_item" }),
+        false,
+        expect.any(String),
+      );
+      expect(executor.getMutationsExecuted()).toBe(0);
+    });
+
+    it("allows mutating calls when approval handler grants approval", async () => {
+      const registry = new ToolRegistry().register(mutatingTool());
+      const executor = new ToolExecutor(registry, {
+        approvalHandler: async () => true, // Approved
+      });
+
+      const outcome = await executor.run(call("delete_item", { id: "approved-item" }), ctx);
+      expect(outcome.ok).toBe(true);
+      expect(outcome.result).toEqual({ deleted: "approved-item" });
+      expect(executor.getMutationsExecuted()).toBe(1);
+    });
+
+    it("supports per-call context overrides for budget and approval", async () => {
+      const registry = new ToolRegistry().register(mutatingTool());
+      const executor = new ToolExecutor(registry); // no constructor budget
+
+      // Disallow mutation via ctx
+      const outcomeDenied = await executor.run(call("delete_item", { id: "1" }), {
+        ...ctx,
+        mutationBudget: 0,
+      });
+      expect(outcomeDenied.ok).toBe(false);
+      expect(outcomeDenied.error?.code).toBe("mutation_budget_exceeded");
+
+      // Approve via ctx
+      const outcomeApproved = await executor.run(call("delete_item", { id: "2" }), {
+        ...ctx,
+        mutationBudget: 5,
+        approvalHandler: async () => true,
+      });
+      expect(outcomeApproved.ok).toBe(true);
+    });
+  });
 });

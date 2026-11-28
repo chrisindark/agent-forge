@@ -9,6 +9,9 @@ const EnvSchema = z.object({
   GATEWAY_URL: z.url().default("http://localhost:8000"),
   GATEWAY_API_KEY: z.string().min(1, "GATEWAY_API_KEY is required"),
 
+  GMAIL_REFRESH_TOKEN: z.string().default(""),
+  GMAIL_ACCESS_TOKEN: z.string().default(""),
+
   AGENT_PROVIDER: z.string().default("groq"),
   AGENT_MODEL: z.string().default("openai/gpt-oss-20b"),
   AGENT_TENANT_ID: z.string().optional(),

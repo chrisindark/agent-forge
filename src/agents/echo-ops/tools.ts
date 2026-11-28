@@ -4,7 +4,23 @@
 import type { GatewayClient } from "../../core/gateway/gateway-client.js";
 import type { ToolDef } from "../../core/types.js";
 import { createGatewayHealthTool } from "../../tools/gateway/health.js";
+import {
+  createListTracesTool,
+  createGetTraceTool,
+  createGetTraceByHashTool,
+} from "../../tools/gateway/traces.js";
+import {
+  createCacheDashboardTool,
+  createLatencyReportTool,
+} from "../../tools/gateway/analytics.js";
 
 export function createEchoOpsTools(client: GatewayClient): ToolDef<any>[] {
-  return [createGatewayHealthTool(client)];
+  return [
+    createGatewayHealthTool(client),
+    createListTracesTool(client),
+    createGetTraceTool(client),
+    createGetTraceByHashTool(client),
+    createCacheDashboardTool(client),
+    createLatencyReportTool(client),
+  ];
 }

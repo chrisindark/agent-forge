@@ -1,0 +1,670 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { StudioServer } from "../src/server/studio-server.js";
+import { loadConfig } from "../src/core/config.js";
+import { EventPublisher } from "../src/core/tracing/events.js";
+import { SqliteTriageStore } from "../src/agents/gmail-assistant/storage/sqlite-store.js";
+
+describe("Milestone 6 (M6) — Studio Server & Control Plane", () => {
+  let server: StudioServer;
+  let serverUrl: string;
+
+  beforeAll(async () => {
+    // Start on a dynamic ephemeral port with hermetic test config
+    const testConfig = loadConfig({
+      GATEWAY_API_KEY: "test-gateway-key",
+      GATEWAY_URL: "http://localhost:8000",
+    });
+    server = new StudioServer({ port: 3829, config: testConfig });
+    const info = await server.start();
+    serverUrl = info.url;
+  });
+
+  afterAll(async () => {
+    await server.stop();
+  });
+
+  it("serves the embedded HTML dashboard at GET /", async () => {
+    const res = await fetch(`${serverUrl}/`);
+    expect(res.status).toBe(200);
+    const contentType = res.headers.get("content-type");
+    expect(contentType).toContain("text/html");
+
+    const html = await res.text();
+    expect(html).toContain("Agent Forge Studio");
+    expect(html).toContain("Inbox Triage & Review");
+    expect(html).toContain("Observability & Traces");
+    expect(html).toContain("form-archive");
+    expect(html).toContain("Archive Safe Non-Actionable Candidates");
+    // Event-logging dashboard wiring: run history, event viewer, live SSE feed
+    expect(html).toContain("/api/events/stream");
+    expect(html).toContain("/api/triage/runs");
+    expect(html).toContain("loadTriageRuns");
+    expect(html).toContain("viewRunEvents");
+    expect(html).toContain("startEventStream");
+    expect(html).toContain("onTenantChange");
+    expect(html).toContain("event-viewer");
+    expect(html).toContain("triage-runs-table-body");
+    expect(html).toContain("live-event-feed");
+    // Orphan panel: read-only detection + explicit reap
+    expect(html).toContain("/api/triage/orphans");
+    expect(html).toContain("loadOrphans");
+    expect(html).toContain("reapOrphans");
+    expect(html).toContain("orphans-table-body");
+    expect(html).toContain("orphan-cutoff");
+    // New Studio improvements: dynamic tenants, pagination, rollback run, native dialogs
+    expect(html).toContain("loadTenants");
+    expect(html).toContain("triage-pagination");
+    expect(html).toContain("Rollback Run");
+    expect(html).toContain("email-detail-dialog");
+    expect(html).toContain("trace-detail-dialog");
+    expect(html).toContain("confirm-dialog");
+    expect(html).toContain("alert-dialog");
+    // Multi-account UI: active email banner, switcher, and add-account modal
+    expect(html).toContain("Running Classifier On Email Account");
+    expect(html).toContain("active-account-email");
+    expect(html).toContain("btn-add-account");
+    expect(html).toContain("add-account-dialog");
+    expect(html).toContain("openAddAccountDialog");
+    expect(html).toContain("/api/accounts");
+  });
+
+  it("serves HTML with zero syntax errors in all embedded script blocks", async () => {
+    const { Script } = await import("node:vm");
+    const res = await fetch(`${serverUrl}/`);
+    const html = await res.text();
+    const scriptRegex = /<script(?![^>]*src)[^>]*>([\s\S]*?)<\/script>/gi;
+    let match: RegExpExecArray | null;
+    let count = 0;
+    while ((match = scriptRegex.exec(html)) !== null) {
+      count++;
+      const code = match[1] ?? "";
+      expect(() => new Script(code)).not.toThrow();
+    }
+    expect(count).toBeGreaterThanOrEqual(2);
+  });
+
+  it("returns server and agent status at GET /api/status", async () => {
+    const res = await fetch(`${serverUrl}/api/status`);
+    expect(res.status).toBe(200);
+
+    const data = (await res.json()) as any;
+    expect(data.ok).toBe(true);
+    expect(data.version).toBe("0.1.0");
+    expect(typeof data.provider).toBe("string");
+    expect(typeof data.model).toBe("string");
+    expect(typeof data.dataDir).toBe("string");
+  });
+
+  it("returns tenant listing at GET /api/tenants", async () => {
+    const res = await fetch(`${serverUrl}/api/tenants`);
+    expect(res.status).toBe(200);
+
+    const data = (await res.json()) as any;
+    expect(Array.isArray(data.tenants)).toBe(true);
+    expect(data.tenants.length).toBeGreaterThan(0);
+    expect(data.tenants[0].id).toBeDefined();
+  });
+
+  it("returns triage records with filtering at GET /api/triage/records", async () => {
+    const res = await fetch(`${serverUrl}/api/triage/records?tenant=personal&limit=5&offset=0`);
+    expect(res.status).toBe(200);
+
+    const data = (await res.json()) as any;
+    expect(data.tenant).toBe("personal");
+    expect(Array.isArray(data.records)).toBe(true);
+    expect(typeof data.total).toBe("number");
+    expect(data.limit).toBe(5);
+    expect(data.offset).toBe(0);
+  });
+
+  it("returns triage distribution stats at GET /api/triage/stats", async () => {
+    const res = await fetch(`${serverUrl}/api/triage/stats?tenant=personal`);
+    expect(res.status).toBe(200);
+
+    const data = (await res.json()) as any;
+    expect(data.tenant).toBe("personal");
+    expect(data.stats).toBeDefined();
+    expect(typeof data.stats.totalRecorded).toBe("number");
+    expect(typeof data.stats.retainedCount).toBe("number");
+    expect(typeof data.stats.archivedCount).toBe("number");
+    expect(data.stats.byCategory).toBeDefined();
+  });
+
+  it("returns recent agent run traces at GET /api/runs", async () => {
+    const res = await fetch(`${serverUrl}/api/runs`);
+    expect(res.status).toBe(200);
+
+    const data = (await res.json()) as any;
+    expect(Array.isArray(data.runs)).toBe(true);
+  });
+
+  it("returns recent triage execution runs at GET /api/triage/runs", async () => {
+    const res = await fetch(`${serverUrl}/api/triage/runs?tenant=personal`);
+    expect(res.status).toBe(200);
+
+    const data = (await res.json()) as any;
+    expect(data.tenant).toBe("personal");
+    expect(Array.isArray(data.runs)).toBe(true);
+  });
+
+  it("handles rollback requests at POST /api/rollback gracefully", async () => {
+    // Missing parameters returns 400
+    const invalidRes = await fetch(`${serverUrl}/api/rollback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenantId: "personal" }),
+    });
+    expect(invalidRes.status).toBe(400);
+
+    // Non-existent message returns ok: false
+    const nonExistentRes = await fetch(`${serverUrl}/api/rollback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenantId: "personal", messageId: "non-existent-msg" }),
+    });
+    expect(nonExistentRes.status).toBe(200);
+    const nonExistentData = (await nonExistentRes.json()) as any;
+    expect(nonExistentData.ok).toBe(false);
+  });
+
+  it("provides background scheduler controls at /api/scheduler endpoints", async () => {
+    // 1. Initial status
+    const getRes = await fetch(`${serverUrl}/api/scheduler`);
+    expect(getRes.status).toBe(200);
+    const getData = (await getRes.json()) as any;
+    expect(getData.ok).toBe(true);
+    expect(getData.status).toBeDefined();
+    expect(typeof getData.status.running).toBe("boolean");
+
+    // 2. Start scheduler
+    const startRes = await fetch(`${serverUrl}/api/scheduler/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ intervalMinutes: 30, dryRun: true }),
+    });
+    expect(startRes.status).toBe(200);
+    const startData = (await startRes.json()) as any;
+    expect(startData.ok).toBe(true);
+    expect(startData.status.running).toBe(true);
+    expect(startData.status.intervalMinutes).toBe(30);
+
+    // 3. Stop scheduler
+    const stopRes = await fetch(`${serverUrl}/api/scheduler/stop`, {
+      method: "POST",
+    });
+    expect(stopRes.status).toBe(200);
+    const stopData = (await stopRes.json()) as any;
+    expect(stopData.ok).toBe(true);
+    expect(stopData.status.running).toBe(false);
+  });
+
+  it("handles human-in-the-loop action approval at POST /api/triage/approve", async () => {
+    // Missing parameters returns 400
+    const invalidRes = await fetch(`${serverUrl}/api/triage/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenantId: "personal" }),
+    });
+    expect(invalidRes.status).toBe(400);
+
+    // Non-existent message returns 404
+    const nonExistentRes = await fetch(`${serverUrl}/api/triage/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenantId: "personal", messageId: "missing-msg-id" }),
+    });
+    expect(nonExistentRes.status).toBe(404);
+  });
+
+  it("returns 404 for unknown routes", async () => {
+    const res = await fetch(`${serverUrl}/api/unknown-endpoint`);
+    expect(res.status).toBe(404);
+
+    const data = (await res.json()) as any;
+    expect(data.error).toContain("Not found");
+  });
+});
+
+describe("Slice 5 — Studio event history & SSE stream", () => {
+  let server: StudioServer;
+  let serverUrl: string;
+  let dataDir: string;
+  let seedStore: SqliteTriageStore;
+
+  function publisherFor(runId: string, parentRunId?: string): EventPublisher {
+    return new EventPublisher({
+      runId,
+      parentRunId,
+      source: "gmail",
+      agent: "gmail-assistant",
+      tenantId: "personal",
+    });
+  }
+
+  beforeAll(async () => {
+    // Hermetic: dedicated temp dataDir so tests never touch the real data DB
+    dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-ev-"));
+    const testConfig = loadConfig({
+      GATEWAY_API_KEY: "test-gateway-key",
+      GATEWAY_URL: "http://localhost:8000",
+    });
+    server = new StudioServer({ port: 3831, config: testConfig, dataDir, ssePollMs: 20 });
+    const info = await server.start();
+    serverUrl = info.url;
+
+    seedStore = new SqliteTriageStore({ baseDir: dataDir });
+    seedStore.init();
+  });
+
+  afterAll(async () => {
+    await server.stop();
+    seedStore.close();
+  });
+
+  it("serves persisted run summaries at GET /api/triage/runs/:runId", async () => {
+    const parent = publisherFor("studio-run-hist-1");
+    seedStore.appendEvents("personal", [parent.info("run.started", { query: "q" })]);
+    seedStore.recordRun({
+      runId: "studio-run-hist-1",
+      tenantId: "personal",
+      command: "cleanupInbox",
+      dryRun: true,
+      allowArchiving: false,
+      totalScanned: 3,
+      totalProcessed: 1,
+      totalSkipped: 2,
+      status: "completed",
+      startedAt: "2026-11-13T10:00:00Z",
+      finishedAt: "2026-11-13T10:00:05Z",
+      durationMs: 5000,
+      totalTokens: 900,
+    });
+
+    const res = await fetch(`${serverUrl}/api/triage/runs/studio-run-hist-1?tenant=personal`);
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as any;
+    expect(data.tenant).toBe("personal");
+    expect(data.run).toMatchObject({
+      runId: "studio-run-hist-1",
+      status: "completed",
+      totalTokens: 900,
+    });
+
+    const missing = await fetch(`${serverUrl}/api/triage/runs/nope?tenant=personal`);
+    expect(missing.status).toBe(404);
+  });
+
+  it("serves persisted event history at GET /api/triage/runs/:runId/events", async () => {
+    const parent = publisherFor("studio-run-hist-2");
+    const child = publisherFor("studio-run-hist-2:batch-1", "studio-run-hist-2");
+    seedStore.appendEvents("personal", [
+      parent.info("run.started", { query: "label:INBOX" }),
+      child.info("llm.call", { step: 1, model: "qwen3:8b" }),
+      parent.info("run.finished", { ok: true }),
+    ]);
+
+    // Default: only events of the exact run
+    const res = await fetch(
+      `${serverUrl}/api/triage/runs/studio-run-hist-2/events?tenant=personal`,
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as any;
+    expect(data.events.map((e: any) => e.type)).toEqual(["run.started", "run.finished"]);
+
+    // includeDescendants pulls in child batch events
+    const treeRes = await fetch(
+      `${serverUrl}/api/triage/runs/studio-run-hist-2/events?tenant=personal&includeDescendants=1`,
+    );
+    const treeData = (await treeRes.json()) as any;
+    expect(treeData.events.map((e: any) => e.type)).toEqual([
+      "run.started",
+      "llm.call",
+      "run.finished",
+    ]);
+    expect(treeData.events[1].runId).toBe("studio-run-hist-2:batch-1");
+    expect(treeData.events[1].parentRunId).toBe("studio-run-hist-2");
+
+    // Tenant isolation
+    const otherRes = await fetch(
+      `${serverUrl}/api/triage/runs/studio-run-hist-2/events?tenant=work`,
+    );
+    const otherData = (await otherRes.json()) as any;
+    expect(otherData.events).toEqual([]);
+  });
+
+  it("streams newly persisted events over the SSE endpoint", async () => {
+    const controller = new AbortController();
+    const received: string[] = [];
+    try {
+      const res = await fetch(`${serverUrl}/api/events/stream?tenant=personal`, {
+        signal: controller.signal,
+        headers: { Accept: "text/event-stream" },
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain("text/event-stream");
+
+      const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+      const decoder = new TextDecoder();
+
+      // Concurrently: append events for two different runs while reading
+      const appendPromise = (async () => {
+        await new Promise((r) => setTimeout(r, 50));
+        const matching = publisherFor("studio-run-sse-1");
+        const other = publisherFor("studio-run-sse-2");
+        seedStore.appendEvents("personal", [
+          other.info("run.started", { query: "other" }),
+          matching.info("run.started", { query: "matching" }),
+          matching.info("batch.started", { batchNumber: 1 }),
+        ]);
+      })();
+
+      // Read until we have seen a data event for the target run
+      const deadline = Date.now() + 5000;
+      let buffer = "";
+      while (Date.now() < deadline) {
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 1000)),
+        ]);
+        if (chunk === "timeout") continue;
+        buffer += decoder.decode(chunk.value ?? new Uint8Array(), { stream: true });
+        if (buffer.includes("data: ")) {
+          for (const line of buffer.split("\n")) {
+            if (line.startsWith("data: ")) received.push(line.slice(6));
+          }
+          if (received.some((d) => d.includes("studio-run-sse-1"))) break;
+        }
+      }
+      await appendPromise;
+    } finally {
+      controller.abort();
+    }
+
+    expect(received.length).toBeGreaterThan(0);
+    const events = received.map((d) => JSON.parse(d) as any);
+    // Stream starts at "now": seeded events from earlier tests are NOT replayed
+    expect(events.every((e) => e.eventId.includes("studio-run-sse"))).toBe(true);
+    // The target run's events arrived (the unrelated run's may interleave)
+    const targetEvents = events.filter((e) => e.runId === "studio-run-sse-1");
+    expect(targetEvents.map((e) => e.type)).toEqual(["run.started", "batch.started"]);
+  });
+
+  it("filters SSE streams to a single run when runId is provided", async () => {
+    const controller = new AbortController();
+    const received: any[] = [];
+    try {
+      const res = await fetch(
+        `${serverUrl}/api/events/stream?tenant=personal&runId=studio-run-sse-3`,
+        { signal: controller.signal },
+      );
+      expect(res.status).toBe(200);
+
+      const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+      const decoder = new TextDecoder();
+
+      const appendPromise = (async () => {
+        await new Promise((r) => setTimeout(r, 50));
+        const p = publisherFor("studio-run-sse-3");
+        seedStore.appendEvents("personal", [
+          p.info("run.started", { query: "filtered" }),
+        ]);
+      })();
+
+      const deadline = Date.now() + 5000;
+      let buffer = "";
+      while (Date.now() < deadline && received.length === 0) {
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 1000)),
+        ]);
+        if (chunk === "timeout") continue;
+        buffer += decoder.decode(chunk.value ?? new Uint8Array(), { stream: true });
+        for (const line of buffer.split("\n")) {
+          if (line.startsWith("data: ")) {
+            buffer = "";
+            received.push(JSON.parse(line.slice(6)));
+          }
+        }
+      }
+      await appendPromise;
+    } finally {
+      controller.abort();
+    }
+
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      runId: "studio-run-sse-3",
+      type: "run.started",
+      tenantId: "personal",
+    });
+  });
+
+  it("detects and reaps orphaned runs at the /api/triage/orphans endpoints", async () => {
+    const staleStarted = new Date(Date.now() - 24 * 3_600_000).toISOString();
+    seedStore.recordRun({
+      runId: "studio-orphan-1",
+      tenantId: "personal",
+      command: "cleanupInbox",
+      dryRun: true,
+      allowArchiving: false,
+      totalScanned: 0,
+      totalProcessed: 0,
+      totalSkipped: 0,
+      status: "running",
+      startedAt: staleStarted,
+    });
+    seedStore.recordRun({
+      runId: "studio-orphan-fresh",
+      tenantId: "personal",
+      command: "cleanupInbox",
+      dryRun: true,
+      allowArchiving: false,
+      totalScanned: 0,
+      totalProcessed: 0,
+      totalSkipped: 0,
+      status: "running",
+      startedAt: new Date().toISOString(),
+    });
+
+    // Detect (read-only)
+    const listRes = await fetch(
+      `${serverUrl}/api/triage/orphans?tenant=personal&olderThanHours=6`,
+    );
+    expect(listRes.status).toBe(200);
+    const listData = (await listRes.json()) as any;
+    expect(listData.tenant).toBe("personal");
+    expect(listData.runs.map((r: any) => r.runId)).toContain("studio-orphan-1");
+    expect(listData.runs.map((r: any) => r.runId)).not.toContain("studio-orphan-fresh");
+
+    // Reap (explicit action)
+    const reapRes = await fetch(`${serverUrl}/api/triage/orphans/reap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenantId: "personal", olderThanHours: 6 }),
+    });
+    expect(reapRes.status).toBe(200);
+    const reapData = (await reapRes.json()) as any;
+    expect(reapData.ok).toBe(true);
+    const reaped = reapData.reaped as any[];
+    expect(reaped.map((r) => r.runId)).toContain("studio-orphan-1");
+    for (const run of reaped) {
+      expect(run.status).toBe("failed");
+      expect(run.errorKind).toBe("orphaned");
+    }
+
+    // Fresh run untouched; reaping is idempotent
+    const after = await fetch(`${serverUrl}/api/triage/orphans?tenant=personal&olderThanHours=6`);
+    const afterData = (await after.json()) as any;
+    expect(afterData.runs).toEqual([]);
+  });
+});
+
+describe("Multi-Account Gmail Support in StudioServer", () => {
+  let server: StudioServer;
+  let serverUrl: string;
+  let dataDir: string;
+  let seenAuthHeaders: string[] = [];
+
+  const origClientId = process.env.GMAIL_CLIENT_ID;
+  const origClientSecret = process.env.GMAIL_CLIENT_SECRET;
+
+  beforeAll(async () => {
+    const { vi } = await import("vitest");
+    dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-accounts-"));
+    process.env.GMAIL_CLIENT_ID = "mock-client-id";
+    process.env.GMAIL_CLIENT_SECRET = "mock-client-secret";
+
+    const testConfig = loadConfig({
+      GATEWAY_API_KEY: "test-gateway-key",
+      GATEWAY_URL: "http://localhost:8000",
+      GMAIL_ACCESS_TOKEN: "tok-personal",
+      GMAIL_REFRESH_TOKEN: "ref-personal",
+    });
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+
+      if (url.includes("/api/v1/health/")) {
+        return new Response(JSON.stringify({ status: "healthy" }), { status: 200 });
+      }
+
+      if (url === "https://oauth2.googleapis.com/token") {
+        const body = String(init?.body ?? "");
+        if (body.includes("code=work-auth-code")) {
+          return new Response(
+            JSON.stringify({ access_token: "tok-work", refresh_token: "ref-work" }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ access_token: "tok-refreshed" }), { status: 200 });
+      }
+
+      if (url === "https://gmail.googleapis.com/gmail/v1/users/me/profile") {
+        const auth = new Headers(init?.headers).get("Authorization") ?? "";
+        const email = auth.includes("tok-work") ? "work.user@gmail.com" : "personal.user@gmail.com";
+        return new Response(JSON.stringify({ emailAddress: email }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      if (url.includes("gmail.googleapis.com/gmail/v1/users/me/messages")) {
+        const auth = new Headers(init?.headers).get("Authorization") ?? "";
+        seenAuthHeaders.push(auth);
+        return new Response(JSON.stringify({ messages: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    server = new StudioServer({
+      port: 3833,
+      config: testConfig,
+      dataDir,
+      fetchImpl: mockFetch,
+    });
+    const info = await server.start();
+    serverUrl = info.url;
+  });
+
+  afterAll(async () => {
+    await server.stop();
+    if (origClientId === undefined) delete process.env.GMAIL_CLIENT_ID;
+    else process.env.GMAIL_CLIENT_ID = origClientId;
+    if (origClientSecret === undefined) delete process.env.GMAIL_CLIENT_SECRET;
+    else process.env.GMAIL_CLIENT_SECRET = origClientSecret;
+    const { rmSync } = await import("node:fs");
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it("discovers active email address, connects a 2nd account via OAuth, switches accounts, and strips secret tokens", async () => {
+    // 1. Initial status resolves personal account's email address
+    const statusRes = await fetch(`${serverUrl}/api/status`);
+    expect(statusRes.status).toBe(200);
+    const statusData = (await statusRes.json()) as any;
+    expect(statusData.gmailConfigured).toBe(true);
+    expect(statusData.oauthClientConfigured).toBe(true);
+    expect(statusData.activeAccountId).toBe("personal");
+    expect(statusData.activeEmailAddress).toBe("personal.user@gmail.com");
+
+    // 2. GET /api/accounts never exposes refreshToken or accessToken
+    const accRes = await fetch(`${serverUrl}/api/accounts`);
+    const accJsonText = await accRes.text();
+    expect(accJsonText).not.toContain("tok-personal");
+    expect(accJsonText).not.toContain("ref-personal");
+    const accData = JSON.parse(accJsonText) as any;
+    expect(accData.accounts).toHaveLength(1);
+    expect(accData.accounts[0].emailAddress).toBe("personal.user@gmail.com");
+
+    // 3. Connect a 2nd account using the same OAuth client
+    const connectRes = await fetch(`${serverUrl}/api/accounts/connect`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accountId: "work", label: "Work Gmail" }),
+    });
+    expect(connectRes.status).toBe(200);
+    const connectData = (await connectRes.json()) as any;
+    expect(connectData.ok).toBe(true);
+    const authUrl = new URL(connectData.authUrl);
+    expect(authUrl.searchParams.get("prompt")).toContain("select_account");
+    const state = authUrl.searchParams.get("state")!;
+
+    // 4. Simulate Google OAuth callback redirecting back to Studio
+    const cbRes = await fetch(
+      `${serverUrl}/auth/google/callback?code=work-auth-code&state=${encodeURIComponent(state)}`,
+    );
+    expect(cbRes.status).toBe(200);
+    const cbHtml = await cbRes.text();
+    expect(cbHtml).toContain("work.user@gmail.com");
+
+    // 5. Verify both accounts exist and "work" is now active
+    const listAfter = (await (await fetch(`${serverUrl}/api/accounts`)).json()) as any;
+    expect(listAfter.activeAccountId).toBe("work");
+    expect(listAfter.accounts.map((a: any) => a.emailAddress)).toContain("work.user@gmail.com");
+
+    // 6. Triggering cleanup on "work" vs "personal" routes the right account token!
+    seenAuthHeaders = [];
+    const runWork = await fetch(`${serverUrl}/api/cleanup/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accountId: "work", maxTotalMessages: 1 }),
+    });
+    expect(runWork.status).toBe(200);
+    expect(seenAuthHeaders.some((h) => h.includes("tok-work"))).toBe(true);
+
+    // Switch back to personal and run cleanup
+    const selectRes = await fetch(`${serverUrl}/api/accounts/select`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accountId: "personal" }),
+    });
+    expect(selectRes.status).toBe(200);
+    const selectData = (await selectRes.json()) as any;
+    expect(selectData.activeAccountId).toBe("personal");
+
+    seenAuthHeaders = [];
+    const runPersonal = await fetch(`${serverUrl}/api/cleanup/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accountId: "personal", maxTotalMessages: 1 }),
+    });
+    expect(runPersonal.status).toBe(200);
+    expect(seenAuthHeaders.some((h) => h.includes("tok-personal"))).toBe(true);
+
+    // 7. Disconnect "work" account
+    const rmRes = await fetch(`${serverUrl}/api/accounts/remove`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accountId: "work" }),
+    });
+    expect(rmRes.status).toBe(200);
+    const rmData = (await rmRes.json()) as any;
+    expect(rmData.removed).toBe(true);
+  });
+});

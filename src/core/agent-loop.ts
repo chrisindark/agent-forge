@@ -19,6 +19,8 @@ import type {
   Message,
   RunEvent,
   TokenUsage,
+  TerminationReason,
+  ToolApprovalHandler,
 } from "./types.js";
 import { addUsage, emptyUsage } from "./types.js";
 
@@ -34,6 +36,12 @@ export interface AgentLoopOptions {
   maxSteps?: number;
   /** Hard stop on cumulative tokens across the run (default 50 000). */
   budgetTokens?: number;
+  /** Maximum number of mutating tool calls allowed across this run (default: unlimited). */
+  mutationBudget?: number;
+  /** Approval callback before executing any mutating tool. */
+  approvalHandler?: ToolApprovalHandler;
+  /** When true, a mutation budget violation or approval rejection halts the loop immediately. */
+  failFastOnMutationViolation?: boolean;
   sessionId?: string;
   /** Cancels the run between steps and during tool/LLM calls. */
   signal?: AbortSignal;
@@ -66,7 +74,7 @@ export async function runAgent(
 
   try {
     for (steps = 1; steps <= maxSteps; steps++) {
-      if (opts.signal?.aborted) return fail(usage, steps - 1, "Run aborted before LLM call");
+      if (opts.signal?.aborted) return fail(usage, steps - 1, "aborted", "Run aborted before LLM call");
 
       const resp = await opts.llm.chat(
         {
@@ -83,6 +91,7 @@ export async function runAgent(
       usage = addUsage(usage, resp.usage);
       emit({
         type: "llm_call",
+        runId,
         step: steps,
         model: resp.model,
         latencyMs: resp.latencyMs,
@@ -101,6 +110,7 @@ export async function runAgent(
           content: resp.message.content,
           steps,
           usage,
+          terminationReason: "completed",
         };
         emit({
           type: "run_finished",
@@ -108,52 +118,99 @@ export async function runAgent(
           ok: true,
           steps,
           usage,
+          terminationReason: "completed",
         });
         return result;
       }
 
       for (const tc of toolCalls) {
         if (opts.signal?.aborted) {
-          return fail(usage, steps, "Run aborted during tool execution");
+          return fail(usage, steps, "aborted", "Run aborted during tool execution");
         }
         const outcome = await opts.executor.run(tc, {
           runId,
           signal: opts.signal,
+          mutationBudget: opts.mutationBudget,
+          approvalHandler: opts.approvalHandler
+            ? async (req) => {
+                emit({
+                  type: "approval_requested",
+                  runId,
+                  step: steps,
+                  toolName: req.toolName,
+                  callId: req.callId,
+                  arguments: req.arguments,
+                });
+                const approved = await opts.approvalHandler!(req);
+                emit({
+                  type: "approval_decision",
+                  runId,
+                  step: steps,
+                  toolName: req.toolName,
+                  callId: req.callId,
+                  approved,
+                  reason: approved ? undefined : `Approval denied for mutating tool "${req.toolName}".`,
+                });
+                return approved;
+              }
+            : undefined,
         });
         messages.push(opts.executor.toToolMessage(outcome));
         emit({
           type: "tool_call",
+          runId,
           step: steps,
           name: outcome.name,
           ok: outcome.ok,
           durationMs: outcome.durationMs,
           error: outcome.error ? `${outcome.error.code}: ${outcome.error.message}` : undefined,
         });
+
+        if (opts.failFastOnMutationViolation && !outcome.ok) {
+          if (outcome.error?.code === "mutation_budget_exceeded") {
+            return fail(usage, steps, "mutation_budget_exceeded", outcome.error.message);
+          }
+          if (outcome.error?.code === "approval_rejected") {
+            return fail(usage, steps, "approval_rejected", outcome.error.message);
+          }
+        }
       }
 
       if (usage.total_tokens > budgetTokens) {
         return fail(
           usage,
           steps,
+          "token_budget_exceeded",
           `Token budget exceeded after step ${steps}: ${usage.total_tokens} > ${budgetTokens}`,
         );
       }
     }
 
-    return fail(usage, maxSteps, `MAX_STEPS (${maxSteps}) exceeded without a final answer`);
+    return fail(
+      usage,
+      maxSteps,
+      "max_steps_exceeded",
+      `MAX_STEPS (${maxSteps}) exceeded without a final answer`,
+    );
   } catch (err) {
-    return fail(usage, steps, err instanceof Error ? err.message : String(err));
+    return fail(usage, steps, "error", err instanceof Error ? err.message : String(err));
   }
 
-  function fail(runUsage: TokenUsage, doneSteps: number, error: string): AgentResult {
+  function fail(
+    runUsage: TokenUsage,
+    doneSteps: number,
+    terminationReason: TerminationReason,
+    error: string,
+  ): AgentResult {
     emit({
       type: "run_finished",
       runId,
       ok: false,
       steps: doneSteps,
       usage: runUsage,
+      terminationReason,
       error,
     });
-    return { ok: false, content: null, steps: doneSteps, usage: runUsage, error };
+    return { ok: false, content: null, steps: doneSteps, usage: runUsage, terminationReason, error };
   }
 }

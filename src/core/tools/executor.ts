@@ -3,7 +3,13 @@
  * per-tool timeout, and capture thrown errors as structured results so the
  * model can self-correct instead of aborting the run (SPEC §7).
  */
-import type { Message, ToolCall, ToolContext } from "../types.js";
+import type {
+  Message,
+  ToolCall,
+  ToolContext,
+  ToolApprovalRequest,
+  ToolApprovalHandler,
+} from "../types.js";
 import type { ToolRegistry } from "./registry.js";
 
 export type ToolErrorCode =
@@ -12,7 +18,9 @@ export type ToolErrorCode =
   | "invalid_arguments"
   | "timeout"
   | "aborted"
-  | "tool_error";
+  | "tool_error"
+  | "approval_rejected"
+  | "mutation_budget_exceeded";
 
 export interface ToolOutcome {
   toolCallId: string;
@@ -23,11 +31,44 @@ export interface ToolOutcome {
   durationMs: number;
 }
 
+export interface ToolExecutorOptions {
+  defaultTimeoutMs?: number;
+  /** Maximum number of mutating tool calls allowed across this executor's lifetime or runs. */
+  mutationBudget?: number;
+  /** Approval callback evaluated before executing any tool with mutating: true. */
+  approvalHandler?: ToolApprovalHandler;
+  /** Callback fired whenever approval decisions are evaluated. */
+  onApprovalDecision?: (request: ToolApprovalRequest, approved: boolean, reason?: string) => void;
+}
+
 export class ToolExecutor {
+  private readonly defaultTimeoutMs: number;
+  private readonly mutationBudget?: number;
+  private readonly approvalHandler?: ToolApprovalHandler;
+  private readonly onApprovalDecision?: (request: ToolApprovalRequest, approved: boolean, reason?: string) => void;
+  private mutationsExecuted = 0;
+
   constructor(
     private readonly registry: ToolRegistry,
-    private readonly defaultTimeoutMs: number = 10_000,
-  ) {}
+    defaultTimeoutOrOptions: number | ToolExecutorOptions = 10_000,
+  ) {
+    if (typeof defaultTimeoutOrOptions === "number") {
+      this.defaultTimeoutMs = defaultTimeoutOrOptions;
+    } else {
+      this.defaultTimeoutMs = defaultTimeoutOrOptions.defaultTimeoutMs ?? 10_000;
+      this.mutationBudget = defaultTimeoutOrOptions.mutationBudget;
+      this.approvalHandler = defaultTimeoutOrOptions.approvalHandler;
+      this.onApprovalDecision = defaultTimeoutOrOptions.onApprovalDecision;
+    }
+  }
+
+  getMutationsExecuted(): number {
+    return this.mutationsExecuted;
+  }
+
+  resetMutationsExecuted(): void {
+    this.mutationsExecuted = 0;
+  }
 
   /**
    * Execute one tool call. Never throws — every failure mode (unknown tool,
@@ -77,6 +118,52 @@ export class ToolExecutor {
       });
     }
 
+    // M5 Mutation Budget & Approval Gate Checks for mutating tools
+    if (tool.mutating) {
+      const effectiveBudget = ctx.mutationBudget ?? this.mutationBudget;
+      if (effectiveBudget !== undefined && this.mutationsExecuted >= effectiveBudget) {
+        return finish({
+          ok: false,
+          error: {
+            code: "mutation_budget_exceeded",
+            message: `Mutation budget exceeded: cannot execute mutating tool "${tool.name}" (budget: ${effectiveBudget}, already executed: ${this.mutationsExecuted})`,
+          },
+        });
+      }
+
+      const effectiveApprovalHandler = ctx.approvalHandler ?? this.approvalHandler;
+      if (effectiveApprovalHandler) {
+        const approvalReq: ToolApprovalRequest = {
+          toolName: tool.name,
+          arguments: parsed.data,
+          callId: call.id,
+          runId: ctx.runId,
+          mutationsExecutedSoFar: this.mutationsExecuted,
+          mutationBudget: effectiveBudget,
+        };
+
+        let approved: boolean;
+        try {
+          approved = await effectiveApprovalHandler(approvalReq);
+        } catch {
+          approved = false;
+        }
+
+        const decisionReason = approved ? undefined : `Approval denied for mutating tool "${tool.name}".`;
+        this.onApprovalDecision?.(approvalReq, approved, decisionReason);
+
+        if (!approved) {
+          return finish({
+            ok: false,
+            error: {
+              code: "approval_rejected",
+              message: decisionReason || `Approval denied for mutating tool "${tool.name}".`,
+            },
+          });
+        }
+      }
+    }
+
     const timeoutMs = tool.timeoutMs ?? this.defaultTimeoutMs;
     try {
       const result = await withTimeout(
@@ -84,6 +171,9 @@ export class ToolExecutor {
         timeoutMs,
         ctx.signal,
       );
+      if (tool.mutating) {
+        this.mutationsExecuted++;
+      }
       return finish({ ok: true, result });
     } catch (err) {
       return finish({ ok: false, error: classifyThrown(err, timeoutMs) });

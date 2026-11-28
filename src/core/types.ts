@@ -45,7 +45,26 @@ export interface ToolContext {
    * run it belongs to, so it gets `runId`.
    */
   runId: string;
+  /** Optional per-run limit on mutating tool invocations. */
+  mutationBudget?: number;
+  /** Optional approval gate evaluated before executing mutating tools. */
+  approvalHandler?: ToolApprovalHandler;
 }
+
+/** Payload presented to an approval handler before a mutating tool runs (M5). */
+export interface ToolApprovalRequest {
+  toolName: string;
+  arguments: unknown;
+  callId: string;
+  runId: string;
+  mutationsExecutedSoFar: number;
+  mutationBudget?: number;
+}
+
+/** Evaluates whether a mutating tool execution is permitted. */
+export type ToolApprovalHandler = (
+  request: ToolApprovalRequest,
+) => Promise<boolean> | boolean;
 
 /**
  * A callable tool: a plain object with a name, description, schema, and async
@@ -84,12 +103,23 @@ export interface TokenUsage {
   total_tokens: number;
 }
 
+/** Structured reason why an agent run reached termination (M5 Hardening). */
+export type TerminationReason =
+  | "completed"
+  | "max_steps_exceeded"
+  | "token_budget_exceeded"
+  | "mutation_budget_exceeded"
+  | "approval_rejected"
+  | "aborted"
+  | "error";
+
 /** Final result of an agent run. */
 export interface AgentResult {
   ok: boolean;
   content: string | null;
   steps: number;
   usage: TokenUsage;
+  terminationReason?: TerminationReason;
   error?: string;
 }
 
@@ -98,6 +128,7 @@ export type RunEvent =
   | { type: "run_started"; runId: string; agent: string; startedAt: string }
   | {
       type: "llm_call";
+      runId?: string;
       step: number;
       model: string;
       latencyMs: number;
@@ -107,6 +138,7 @@ export type RunEvent =
     }
   | {
       type: "tool_call";
+      runId?: string;
       step: number;
       name: string;
       ok: boolean;
@@ -114,11 +146,29 @@ export type RunEvent =
       error?: string;
     }
   | {
+      type: "approval_requested";
+      runId: string;
+      step: number;
+      toolName: string;
+      callId: string;
+      arguments: unknown;
+    }
+  | {
+      type: "approval_decision";
+      runId: string;
+      step: number;
+      toolName: string;
+      callId: string;
+      approved: boolean;
+      reason?: string;
+    }
+  | {
       type: "run_finished";
       runId: string;
       ok: boolean;
       steps: number;
       usage: TokenUsage;
+      terminationReason?: TerminationReason;
       error?: string;
     };
 

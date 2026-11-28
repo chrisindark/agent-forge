@@ -103,8 +103,14 @@ export class GatewayClient {
           cause: err,
         });
       }
+      const cause = (err as any)?.cause;
+      const detailParts: string[] = [];
+      if (cause?.code) detailParts.push(cause.code);
+      if (cause?.hostname) detailParts.push(cause.hostname);
+      if (cause?.port) detailParts.push(`port ${cause.port}`);
+      const detail = detailParts.length > 0 ? ` (${detailParts.join(" ")})` : "";
       throw new GatewayError({
-        message: `Gateway unreachable: ${(err as Error).message}`,
+        message: `Gateway unreachable at ${this.baseUrl}: ${(err as Error).message}${detail}`,
         status: 0,
         kind: "network",
         cause: err,
