@@ -23,6 +23,10 @@ npm run build
 
 # 4. Check documentation capability truth
 npm run docs:check
+
+# 5. Lint and formatting (CI also enforces these)
+npm run lint
+npm run format:check
 ```
 
 ## 2. Invariants & Rules

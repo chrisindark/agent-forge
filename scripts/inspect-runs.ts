@@ -131,7 +131,9 @@ function printRunDetail(run: RunRecord): void {
   console.log(`Finished:      ${run.finishedAt}`);
   console.log(`Duration:      ${formatDuration(run.durationMs)}`);
   console.log(`Steps:         ${run.steps}`);
-  console.log(`Total Tokens:  ${run.usage.total_tokens} (prompt: ${run.usage.prompt_tokens}, completion: ${run.usage.completion_tokens})`);
+  console.log(
+    `Total Tokens:  ${run.usage.total_tokens} (prompt: ${run.usage.prompt_tokens}, completion: ${run.usage.completion_tokens})`,
+  );
   console.log(`Est. Cost:     ${formatCost(run.estimatedCostUsd)}`);
 
   console.log("\n--- Execution Timeline ---");
@@ -149,9 +151,7 @@ function printRunDetail(run: RunRecord): void {
 
     console.log(`\n[Step ${s}]`);
     for (const llm of llmCalls) {
-      const cacheTag = llm.cacheInfo?.source
-        ? `[cache: ${llm.cacheInfo.source}]`
-        : "";
+      const cacheTag = llm.cacheInfo?.source ? `[cache: ${llm.cacheInfo.source}]` : "";
       const hashTag = llm.exactHash ? `[hash: ${llm.exactHash.slice(0, 8)}...]` : "";
       console.log(
         `  ↳ 🤖 LLM (${llm.model}): ${formatDuration(llm.latencyMs)} | ` +
@@ -168,7 +168,9 @@ function printRunDetail(run: RunRecord): void {
     }
   }
 
-  console.log("\n================================================================================\n");
+  console.log(
+    "\n================================================================================\n",
+  );
 }
 
 async function main(): Promise<void> {
@@ -219,11 +221,15 @@ async function main(): Promise<void> {
       console.log(JSON.stringify(stats, null, 2));
       return;
     }
-    console.log("\n================================================================================");
+    console.log(
+      "\n================================================================================",
+    );
     console.log("                       AGENT RUNS AGGREGATE STATISTICS                          ");
     console.log("================================================================================");
     console.log(`Total Runs:        ${stats.totalRuns}`);
-    console.log(`Success Rate:      ${stats.totalRuns > 0 ? ((stats.successfulRuns / stats.totalRuns) * 100).toFixed(1) : 0}% (${stats.successfulRuns} ok, ${stats.failedRuns} failed)`);
+    console.log(
+      `Success Rate:      ${stats.totalRuns > 0 ? ((stats.successfulRuns / stats.totalRuns) * 100).toFixed(1) : 0}% (${stats.successfulRuns} ok, ${stats.failedRuns} failed)`,
+    );
     console.log(`Avg Latency:       ${formatDuration(stats.averageLatencyMs)}`);
     console.log(`Total Tokens:      ${stats.totalTokens.toLocaleString()}`);
     console.log(`Total Est. Cost:   ${formatCost(stats.totalCostUsd)}`);
@@ -231,12 +237,14 @@ async function main(): Promise<void> {
     for (const [agent, runs] of Object.entries(stats.runsByAgent)) {
       console.log(`  - ${agent.padEnd(24)}: ${runs} run(s)`);
     }
-    console.log("================================================================================\n");
+    console.log(
+      "================================================================================\n",
+    );
     return;
   }
 
   // 3. List runs
-  let runs = await tracer.listRuns({
+  const runs = await tracer.listRuns({
     agent: opts.agent,
     status: opts.failedOnly ? "failed" : undefined,
     limit: opts.limit,
@@ -257,7 +265,9 @@ async function main(): Promise<void> {
 
   if (runs.length === 0) {
     console.log("  No runs matched the query filters.");
-    console.log("================================================================================\n");
+    console.log(
+      "================================================================================\n",
+    );
     return;
   }
 

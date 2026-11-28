@@ -6,13 +6,7 @@
  * personal/work Gmail accounts to share the same Google Cloud OAuth Client
  * (`GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET`).
  */
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { GmailClient } from "./gmail-client.js";
 
@@ -78,10 +72,7 @@ export function sanitizeAccountId(raw: string): string {
  * Derives a readable, filesystem-safe account ID from an email address,
  * avoiding collisions with any existing IDs.
  */
-export function deriveAccountIdFromEmail(
-  emailAddress: string,
-  existingIds: string[] = [],
-): string {
+export function deriveAccountIdFromEmail(emailAddress: string, existingIds: string[] = []): string {
   const normalized = emailAddress.trim().toLowerCase();
   const [localPart = "account", domainPart = ""] = normalized.split("@");
   const base = sanitizeAccountId(localPart);
@@ -170,10 +161,7 @@ export class GmailAccountStore {
       env !== undefined ? (env.GMAIL_ACCESS_TOKEN ?? "") : (process.env.GMAIL_ACCESS_TOKEN ?? "");
     const hasEnvTokens = Boolean(envRefresh || envAccess);
 
-    const byId = new Map<
-      string,
-      GmailAccountRecord & { source: GmailAccountSummary["source"] }
-    >();
+    const byId = new Map<string, GmailAccountRecord & { source: GmailAccountSummary["source"] }>();
 
     for (const acc of file.accounts) {
       byId.set(acc.id, { ...acc, source: "store" });
@@ -231,12 +219,9 @@ export class GmailAccountStore {
 
     const records = Array.from(byId.values());
     const activeValid =
-      file.activeAccountId && byId.has(file.activeAccountId)
-        ? file.activeAccountId
-        : undefined;
+      file.activeAccountId && byId.has(file.activeAccountId) ? file.activeAccountId : undefined;
     const firstConfigured = records.find((r) => Boolean(r.refreshToken || r.accessToken));
-    const activeAccountId =
-      activeValid ?? firstConfigured?.id ?? records[0]?.id ?? "personal";
+    const activeAccountId = activeValid ?? firstConfigured?.id ?? records[0]?.id ?? "personal";
 
     return { activeAccountId, records };
   }
@@ -404,16 +389,12 @@ export class GmailAccountStore {
     return file.accounts.length < before;
   }
 
-  resolveCredentials(
-    idOrEmail?: string,
-    env?: GmailEnvFallback,
-  ): ResolvedGmailCredentials {
+  resolveCredentials(idOrEmail?: string, env?: GmailEnvFallback): ResolvedGmailCredentials {
     const { activeAccountId, records } = this.mergeAccounts(env);
     const targetId = idOrEmail ? this.resolveAccountId(idOrEmail, env) : activeAccountId;
     const match = records.find((r) => r.id === targetId);
 
-    const clientId =
-      env !== undefined ? env.GMAIL_CLIENT_ID : process.env.GMAIL_CLIENT_ID;
+    const clientId = env !== undefined ? env.GMAIL_CLIENT_ID : process.env.GMAIL_CLIENT_ID;
     const clientSecret =
       env !== undefined ? env.GMAIL_CLIENT_SECRET : process.env.GMAIL_CLIENT_SECRET;
 

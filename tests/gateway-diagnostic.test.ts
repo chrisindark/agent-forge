@@ -37,18 +37,26 @@ function mockFetch(routes: Record<string, Response>): typeof fetch {
 describe("M2 diagnostic tools", () => {
   it("list_traces builds filter query and returns traces", async () => {
     const fetchImpl = mockFetch({
-      "/api/v1/gateway-requests/": jsonResponse(200, { traces: [{ log_id: "a" }, { log_id: "b" }] }),
+      "/api/v1/gateway-requests/": jsonResponse(200, {
+        traces: [{ log_id: "a" }, { log_id: "b" }],
+      }),
     });
     const client = new GatewayClient({ baseUrl: "http://gw", apiKey: "k", fetchImpl });
-    const registry = new ToolRegistry()
-      .register(createListTracesTool(client));
+    const registry = new ToolRegistry().register(createListTracesTool(client));
     const outcome = await new ToolExecutor(registry).run(
       {
         id: "c1",
         type: "function",
         function: {
           name: "list_traces",
-          arguments: JSON.stringify({ routing_decision: "cache_hit", min_latency_ms: 100, has_error: false, evaluation_status: "OK", time_range: "24h", limit: 10 }),
+          arguments: JSON.stringify({
+            routing_decision: "cache_hit",
+            min_latency_ms: 100,
+            has_error: false,
+            evaluation_status: "OK",
+            time_range: "24h",
+            limit: 10,
+          }),
         },
       },
       { runId: "t" },
@@ -87,7 +95,11 @@ describe("M2 diagnostic tools", () => {
     const client = new GatewayClient({ baseUrl: "http://gw", apiKey: "k", fetchImpl });
     const registry = new ToolRegistry().register(createGetTraceTool(client));
     const outcome = await new ToolExecutor(registry).run(
-      { id: "c1", type: "function", function: { name: "get_trace", arguments: JSON.stringify({ log_id: "abc" }) } },
+      {
+        id: "c1",
+        type: "function",
+        function: { name: "get_trace", arguments: JSON.stringify({ log_id: "abc" }) },
+      },
       { runId: "t" },
     );
     expect(outcome.ok).toBe(true);
@@ -103,7 +115,14 @@ describe("M2 diagnostic tools", () => {
     const client = new GatewayClient({ baseUrl: "http://gw", apiKey: "k", fetchImpl });
     const registry = new ToolRegistry().register(createGetTraceByHashTool(client));
     const outcome = await new ToolExecutor(registry).run(
-      { id: "c1", type: "function", function: { name: "get_trace_by_hash", arguments: JSON.stringify({ exact_hash: "hash-123" }) } },
+      {
+        id: "c1",
+        type: "function",
+        function: {
+          name: "get_trace_by_hash",
+          arguments: JSON.stringify({ exact_hash: "hash-123" }),
+        },
+      },
       { runId: "t" },
     );
     expect(outcome.ok).toBe(true);
@@ -118,7 +137,11 @@ describe("M2 diagnostic tools", () => {
     const client = new GatewayClient({ baseUrl: "http://gw", apiKey: "k", fetchImpl });
     const registry = new ToolRegistry().register(createCacheDashboardTool(client));
     const outcome = await new ToolExecutor(registry).run(
-      { id: "c1", type: "function", function: { name: "cache_dashboard", arguments: JSON.stringify({ time_range: "7d" }) } },
+      {
+        id: "c1",
+        type: "function",
+        function: { name: "cache_dashboard", arguments: JSON.stringify({ time_range: "7d" }) },
+      },
       { runId: "t" },
     );
     expect(outcome.ok).toBe(true);
@@ -225,8 +248,16 @@ describe("M2 diagnostic tools", () => {
   });
 
   it("binds the full nine-tool catalog to Echo Ops", () => {
-    const client = new GatewayClient({ baseUrl: "http://gw", apiKey: "k", fetchImpl: mockFetch({}) });
-    expect(createEchoOpsTools(client).map((tool) => tool.name).sort()).toEqual([
+    const client = new GatewayClient({
+      baseUrl: "http://gw",
+      apiKey: "k",
+      fetchImpl: mockFetch({}),
+    });
+    expect(
+      createEchoOpsTools(client)
+        .map((tool) => tool.name)
+        .sort(),
+    ).toEqual([
       "cache_dashboard",
       "gateway_health",
       "get_trace",
@@ -240,11 +271,16 @@ describe("M2 diagnostic tools", () => {
   });
 
   it("propagates gateway errors as tool_error (never throws)", async () => {
-    const fetchImpl = (async () => new Response("nope", { status: 404 })) as unknown as typeof fetch;
+    const fetchImpl = (async () =>
+      new Response("nope", { status: 404 })) as unknown as typeof fetch;
     const client = new GatewayClient({ baseUrl: "http://gw", apiKey: "k", fetchImpl });
     const registry = new ToolRegistry().register(createGetTraceTool(client));
     const outcome = await new ToolExecutor(registry).run(
-      { id: "c1", type: "function", function: { name: "get_trace", arguments: JSON.stringify({ log_id: "missing" }) } },
+      {
+        id: "c1",
+        type: "function",
+        function: { name: "get_trace", arguments: JSON.stringify({ log_id: "missing" }) },
+      },
       { runId: "t" },
     );
     expect(outcome.ok).toBe(false);

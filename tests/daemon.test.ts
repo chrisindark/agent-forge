@@ -2,7 +2,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DaemonRunner, DaemonLockError, createDaemonRunner } from "../src/agents/gmail-assistant/daemon.js";
+import {
+  DaemonRunner,
+  DaemonLockError,
+  createDaemonRunner,
+} from "../src/agents/gmail-assistant/daemon.js";
 import type { GmailAssistantAgent } from "../src/agents/gmail-assistant/agent.js";
 import type { CleanupRunReport } from "../src/agents/gmail-assistant/cleanup-runner.js";
 import { emptyUsage } from "../src/core/types.js";
@@ -57,7 +61,9 @@ describe("Gmail Assistant DaemonRunner (Phase 8B)", () => {
   afterEach(() => {
     try {
       rmSync(tempDir, { recursive: true, force: true });
-    } catch {}
+    } catch {
+      // Best-effort temp dir cleanup; nothing to report if it is already gone.
+    }
   });
 
   it("initializes with idle status and correct default options", () => {
@@ -178,7 +184,11 @@ describe("Gmail Assistant DaemonRunner (Phase 8B)", () => {
     // Write a lockfile with an unreachable PID (e.g. 99999999)
     writeFileSync(
       lockFile,
-      JSON.stringify({ pid: 99999999, startedAt: "2026-01-01T00:00:00.000Z", tenantId: "stale-tenant" }),
+      JSON.stringify({
+        pid: 99999999,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        tenantId: "stale-tenant",
+      }),
       "utf8",
     );
 

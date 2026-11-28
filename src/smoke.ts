@@ -33,7 +33,11 @@ async function main(): Promise<void> {
   const registry = new ToolRegistry().register(createGatewayHealthTool(client));
   const executor = new ToolExecutor(registry, config.TOOL_TIMEOUT_MS);
   const outcome = await executor.run(
-    { id: "smoke-health-1", type: "function", function: { name: "gateway_health", arguments: "{}" } },
+    {
+      id: "smoke-health-1",
+      type: "function",
+      function: { name: "gateway_health", arguments: "{}" },
+    },
     { runId: "smoke-m0" },
   );
 
@@ -90,7 +94,9 @@ async function main(): Promise<void> {
     usage?: { total_tokens?: number };
   };
   const content = body.choices?.[0]?.message?.content ?? "(no content)";
-  console.log(`✓ single-turn in ${Date.now() - startedAt}ms (effective model: ${body.model ?? "?"})`);
+  console.log(
+    `✓ single-turn in ${Date.now() - startedAt}ms (effective model: ${body.model ?? "?"})`,
+  );
   console.log(`  ${content}`);
 
   // 3. M1 acceptance: agent loop executes a real tool call through the gateway.
@@ -104,7 +110,9 @@ async function main(): Promise<void> {
 
   for (const e of events) {
     if (e.type === "llm_call") {
-      console.log(`  [llm]    step ${e.step}: ${e.model} in ${e.latencyMs}ms (+${e.usage.total_tokens} tok)`);
+      console.log(
+        `  [llm]    step ${e.step}: ${e.model} in ${e.latencyMs}ms (+${e.usage.total_tokens} tok)`,
+      );
     } else if (e.type === "tool_call") {
       console.log(
         `  [tool]   ${e.name} → ${e.ok ? "ok" : "FAILED"} in ${e.durationMs}ms${e.error ? ` (${e.error})` : ""}`,
@@ -119,7 +127,9 @@ async function main(): Promise<void> {
   if (!hadToolCall) {
     throw new Error("agent never executed a tool — no tool-call round trip occurred");
   }
-  console.log(`  ✓ ${result.steps} step(s), ${result.usage.total_tokens} tokens, ${Date.now() - agentStart}ms`);
+  console.log(
+    `  ✓ ${result.steps} step(s), ${result.usage.total_tokens} tokens, ${Date.now() - agentStart}ms`,
+  );
   console.log(`  answer: ${result.content ?? "(empty)"}`);
   console.log("\nM0/M1 smoke test passed.");
 }
@@ -129,7 +139,9 @@ main().catch((err: unknown) => {
   if (err instanceof GatewayError) {
     console.error(`  ${err.message}`);
     if (err.status === 0) {
-      console.error(`  → Is Echo Gate running at ${process.env.GATEWAY_URL ?? "http://localhost:8000"}?`);
+      console.error(
+        `  → Is Echo Gate running at ${process.env.GATEWAY_URL ?? "http://localhost:8000"}?`,
+      );
     }
     if (err.detail) console.error(`  detail: ${String(err.detail).slice(0, 500)}`);
   } else if (err instanceof Error) {

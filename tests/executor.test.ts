@@ -68,7 +68,11 @@ describe("ToolExecutor", () => {
   it("captures handler exceptions as {ok:false,error}", async () => {
     const executor = new ToolExecutor(
       new ToolRegistry().register(
-        addTool({ handler: async () => { throw new Error("boom"); } }),
+        addTool({
+          handler: async () => {
+            throw new Error("boom");
+          },
+        }),
       ),
     );
     const outcome = await executor.run(call("add", { a: 1, b: 2 }), ctx);
@@ -98,7 +102,9 @@ describe("ToolExecutor", () => {
 
   it("uses the executor default timeout when the tool has none", async () => {
     const registry = new ToolRegistry().register(
-      addTool({ handler: () => new Promise((resolve) => setTimeout(() => resolve({ sum: 0 }), 60)) }),
+      addTool({
+        handler: () => new Promise((resolve) => setTimeout(() => resolve({ sum: 0 }), 60)),
+      }),
     );
     const executor = new ToolExecutor(registry, 10);
     const outcome = await executor.run(call("add", { a: 1, b: 1 }), ctx);

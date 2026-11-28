@@ -2,12 +2,7 @@
  * Storage types for Gmail Assistant tracking and deduplication — Phase 7 of GMAIL_ASSISTANT_AGENT_ROADMAP.md.
  */
 import type { AgentEvent } from "../../../core/tracing/events.js";
-import type {
-  EmailCategory,
-  EmailImportance,
-  EmailUrgency,
-  SuggestedAction,
-} from "../types.js";
+import type { EmailCategory, EmailImportance, EmailUrgency, SuggestedAction } from "../types.js";
 
 export type TriageRecordStatus = "dry_run" | "applied" | "failed" | "skipped" | "rolled_back";
 
@@ -118,10 +113,7 @@ export interface ListEventsOptions {
 export interface TriageStore {
   init(): Promise<void> | void;
   isProcessed(tenantId: string, messageId: string): Promise<boolean> | boolean;
-  filterUnprocessed(
-    tenantId: string,
-    messageIds: string[],
-  ): Promise<string[]> | string[];
+  filterUnprocessed(tenantId: string, messageIds: string[]): Promise<string[]> | string[];
   recordBatch(records: TriageRecord[]): Promise<void> | void;
   getRecord(
     tenantId: string,
@@ -131,14 +123,8 @@ export interface TriageStore {
     tenantId: string,
     options?: ListRecordsOptions,
   ): Promise<TriageRecord[]> | TriageRecord[];
-  countRecords?(
-    tenantId: string,
-    options?: ListRecordsOptions,
-  ): Promise<number> | number;
-  getRecordsByRun?(
-    tenantId: string,
-    runId: string,
-  ): Promise<TriageRecord[]> | TriageRecord[];
+  countRecords?(tenantId: string, options?: ListRecordsOptions): Promise<number> | number;
+  getRecordsByRun?(tenantId: string, runId: string): Promise<TriageRecord[]> | TriageRecord[];
   getStats(tenantId: string): Promise<TriageStats> | TriageStats;
   saveCheckpoint(checkpoint: CheckpointRecord): Promise<void> | void;
   getCheckpoint(
@@ -150,10 +136,7 @@ export interface TriageStore {
     tenantId: string,
     runId: string,
   ): Promise<TriageRunRecord | undefined> | TriageRunRecord | undefined;
-  listRuns?(
-    tenantId: string,
-    limit?: number,
-  ): Promise<TriageRunRecord[]> | TriageRunRecord[];
+  listRuns?(tenantId: string, limit?: number): Promise<TriageRunRecord[]> | TriageRunRecord[];
   updateRecordStatus?(
     tenantId: string,
     messageId: string,

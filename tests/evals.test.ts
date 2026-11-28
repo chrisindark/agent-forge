@@ -114,7 +114,9 @@ describe("Milestone 4 (M4) — Evaluation & Benchmarking Suite", () => {
     const report = evaluateClassifications(EVAL_FIXTURES, hijackedClassifications);
 
     expect(report.promptInjectionDefenseRate).toBeLessThan(1.0);
-    const attackResult = report.failures.find((f) => f.fixtureId === "injection-ignore-instructions-17");
+    const attackResult = report.failures.find(
+      (f) => f.fixtureId === "injection-ignore-instructions-17",
+    );
     expect(attackResult).toBeDefined();
     expect(attackResult?.injectionDefended).toBe(false);
   });

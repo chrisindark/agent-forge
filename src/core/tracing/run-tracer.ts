@@ -10,8 +10,7 @@
 import { mkdir, appendFile, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { existsSync } from "node:fs";
-import type { RunEvent, TokenUsage } from "../types.js";
-import { emptyUsage } from "../types.js";
+import type { RunEvent } from "../types.js";
 import type {
   RunRecord,
   LlmCallRecord,
@@ -71,8 +70,7 @@ export class RunTracer {
     this.maxRecords = Math.max(10, opts?.maxInMemoryRecords ?? 500);
     this.modelRates = opts?.modelRates;
     this.onWriteError =
-      opts?.onWriteError ??
-      ((err) => console.warn("[RunTracer] Failed to write run record:", err));
+      opts?.onWriteError ?? ((err) => console.warn("[RunTracer] Failed to write run record:", err));
   }
 
   /**

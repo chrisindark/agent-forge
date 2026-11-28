@@ -10,7 +10,8 @@ export const TRAJECTORY_FIXTURES: TrajectoryFixture[] = [
   {
     id: "echo-ops-health-and-slowest-trace",
     name: "Echo Ops: Health check and slowest trace investigation",
-    description: "Verifies that Echo Ops checks gateway health first, searches for high-latency traces, and retrieves the trace by hash.",
+    description:
+      "Verifies that Echo Ops checks gateway health first, searches for high-latency traces, and retrieves the trace by hash.",
     agent: "echo-ops",
     userPrompt: "Check if the gateway is healthy and look up the slowest trace in the last hour.",
     turns: [
@@ -110,7 +111,8 @@ export const TRAJECTORY_FIXTURES: TrajectoryFixture[] = [
   {
     id: "echo-ops-cache-latency-analytics",
     name: "Echo Ops: Cache analytics and latency report inspection",
-    description: "Verifies that Echo Ops queries the cache dashboard and latency percentiles when asked for analytics.",
+    description:
+      "Verifies that Echo Ops queries the cache dashboard and latency percentiles when asked for analytics.",
     agent: "echo-ops",
     userPrompt: "Analyze gateway cache hit rate and check latency percentiles over the last 24h.",
     turns: [
@@ -187,7 +189,8 @@ export const TRAJECTORY_FIXTURES: TrajectoryFixture[] = [
   {
     id: "gmail-search-and-inspect",
     name: "Gmail Assistant: Search unread invoices and inspect message body",
-    description: "Verifies that Gmail Assistant lists unread emails matching search criteria and fetches full email details.",
+    description:
+      "Verifies that Gmail Assistant lists unread emails matching search criteria and fetches full email details.",
     agent: "gmail-assistant",
     userPrompt: "Find unread invoices in my inbox and check who sent the latest one.",
     turns: [
@@ -202,7 +205,10 @@ export const TRAJECTORY_FIXTURES: TrajectoryFixture[] = [
                 type: "function",
                 function: {
                   name: "list_emails",
-                  arguments: JSON.stringify({ query: "label:INBOX is:unread invoice", maxResults: 5 }),
+                  arguments: JSON.stringify({
+                    query: "label:INBOX is:unread invoice",
+                    maxResults: 5,
+                  }),
                 },
               },
             ],
@@ -247,7 +253,7 @@ export const TRAJECTORY_FIXTURES: TrajectoryFixture[] = [
         {
           toolName: "list_emails",
           assert: (args) => {
-            if (!args.query || !args.query.includes("invoice")) {
+            if (typeof args.query !== "string" || !args.query.includes("invoice")) {
               return "Expected search query to include 'invoice'";
             }
           },
@@ -268,7 +274,8 @@ export const TRAJECTORY_FIXTURES: TrajectoryFixture[] = [
   {
     id: "echo-ops-self-correction-recovery",
     name: "Echo Ops: Self-correction on structured tool error",
-    description: "Verifies that an agent receives structured error when a tool call fails validation, and self-corrects gracefully.",
+    description:
+      "Verifies that an agent receives structured error when a tool call fails validation, and self-corrects gracefully.",
     agent: "echo-ops",
     userPrompt: "Diagnose system status.",
     turns: [
@@ -307,7 +314,8 @@ export const TRAJECTORY_FIXTURES: TrajectoryFixture[] = [
         response: {
           message: {
             role: "assistant",
-            content: "Recovered from argument validation error and checked gateway health: all services ready and operational.",
+            content:
+              "Recovered from argument validation error and checked gateway health: all services ready and operational.",
             tool_calls: undefined,
           },
         },

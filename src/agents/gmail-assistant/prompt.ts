@@ -66,9 +66,7 @@ export interface ThreadInputForClassification {
 /**
  * Builds a structured user prompt asking the agent to classify a specific batch of threads.
  */
-export function buildEmailClassificationPrompt(
-  threads: ThreadInputForClassification[],
-): string {
+export function buildEmailClassificationPrompt(threads: ThreadInputForClassification[]): string {
   const formatted = threads
     .map((t, idx) => {
       const parts = [`Thread #${idx + 1} (id: "${t.id}")`];

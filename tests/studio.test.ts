@@ -409,9 +409,7 @@ describe("Slice 5 — Studio event history & SSE stream", () => {
       const appendPromise = (async () => {
         await new Promise((r) => setTimeout(r, 50));
         const p = publisherFor("studio-run-sse-3");
-        seedStore.appendEvents("personal", [
-          p.info("run.started", { query: "filtered" }),
-        ]);
+        seedStore.appendEvents("personal", [p.info("run.started", { query: "filtered" })]);
       })();
 
       const deadline = Date.now() + 5000;
@@ -471,9 +469,7 @@ describe("Slice 5 — Studio event history & SSE stream", () => {
     });
 
     // Detect (read-only)
-    const listRes = await fetch(
-      `${serverUrl}/api/triage/orphans?tenant=personal&olderThanHours=6`,
-    );
+    const listRes = await fetch(`${serverUrl}/api/triage/orphans?tenant=personal&olderThanHours=6`);
     expect(listRes.status).toBe(200);
     const listData = (await listRes.json()) as any;
     expect(listData.tenant).toBe("personal");
@@ -514,7 +510,11 @@ describe("Studio request hardening", () => {
     path: string;
     headers?: Record<string, string>;
     body?: string;
-  }): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; text: string }> {
+  }): Promise<{
+    status: number;
+    headers: Record<string, string | string[] | undefined>;
+    text: string;
+  }> {
     return new Promise((resolvePromise, reject) => {
       const req = request(
         {
@@ -897,7 +897,10 @@ describe("Studio approval executes through the ToolExecutor", () => {
   let serverUrl: string;
   let dataDir: string;
   let seedStore: SqliteTriageStore;
-  let modifyCalls: { messageId: string; body: { addLabelIds?: string[]; removeLabelIds?: string[] } }[] = [];
+  let modifyCalls: {
+    messageId: string;
+    body: { addLabelIds?: string[]; removeLabelIds?: string[] };
+  }[] = [];
   let failModify = false;
 
   beforeAll(async () => {

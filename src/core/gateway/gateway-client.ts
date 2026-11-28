@@ -50,9 +50,7 @@ export class GatewayClient {
       this.check("/api/v1/health/celery", signal),
     ]);
     const checks = { ready, worker, celery };
-    const degraded = (
-      Object.entries(checks) as [keyof GatewayHealth & string, ServiceCheck][]
-    )
+    const degraded = (Object.entries(checks) as [keyof GatewayHealth & string, ServiceCheck][])
       .filter(([, c]) => !c.ok)
       .map(([name]) => name);
     return { ...checks, degraded };
@@ -81,11 +79,7 @@ export class GatewayClient {
     );
   }
 
-  async request<T>(
-    path: string,
-    init: RequestInit,
-    signal?: AbortSignal,
-  ): Promise<T> {
+  async request<T>(path: string, init: RequestInit, signal?: AbortSignal): Promise<T> {
     const { data } = await this.requestDetailed<T>(path, init, signal);
     return data;
   }
@@ -121,11 +115,14 @@ export class GatewayClient {
           cause: err,
         });
       }
-      const cause = (err as any)?.cause;
+      // Node surfaces the real network failure (ECONNREFUSED, ENOTFOUND, …)
+      // on `cause`; nothing about it is typed, so narrow it field by field.
+      const cause = (err as { cause?: { code?: unknown; hostname?: unknown; port?: unknown } })
+        ?.cause;
       const detailParts: string[] = [];
-      if (cause?.code) detailParts.push(cause.code);
-      if (cause?.hostname) detailParts.push(cause.hostname);
-      if (cause?.port) detailParts.push(`port ${cause.port}`);
+      if (typeof cause?.code === "string") detailParts.push(cause.code);
+      if (typeof cause?.hostname === "string") detailParts.push(cause.hostname);
+      if (typeof cause?.port === "number") detailParts.push(`port ${cause.port}`);
       const detail = detailParts.length > 0 ? ` (${detailParts.join(" ")})` : "";
       throw new GatewayError({
         message: `Gateway unreachable at ${this.baseUrl}: ${(err as Error).message}${detail}`,

@@ -6,20 +6,14 @@
  */
 import { z } from "zod";
 import type { ToolDef } from "../../core/types.js";
-import type {
-  GmailClient,
-  GmailModifyMessageResponse,
-} from "./gmail-client.js";
+import type { GmailClient, GmailModifyMessageResponse } from "./gmail-client.js";
 
 // ============================================================================
 // 1. mark_email_read
 // ============================================================================
 
 export const MarkEmailReadArgsSchema = z.object({
-  messageId: z
-    .string()
-    .min(1)
-    .describe("The unique ID of the Gmail email message to mark as read"),
+  messageId: z.string().min(1).describe("The unique ID of the Gmail email message to mark as read"),
 });
 
 export type MarkEmailReadArgs = z.infer<typeof MarkEmailReadArgsSchema>;

@@ -18,9 +18,7 @@ async function main() {
   });
   const health = await gateway.health().catch(() => null);
   if (!health || health.degraded.includes("ready")) {
-    console.error(
-      `\n[Error] Echo Gate is unreachable at ${config.GATEWAY_URL}.`,
-    );
+    console.error(`\n[Error] Echo Gate is unreachable at ${config.GATEWAY_URL}.`);
     console.error("Please verify that Echo Gate is running.\n");
     process.exitCode = 1;
     return;

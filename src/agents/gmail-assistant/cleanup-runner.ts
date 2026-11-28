@@ -9,7 +9,11 @@
 import type { TokenUsage } from "../../core/types.js";
 import { emptyUsage, addUsage } from "../../core/types.js";
 import { EventPublisher } from "../../core/tracing/events.js";
-import { GmailError, type GmailClient, type GmailMessageDetail } from "../../tools/gmail/gmail-client.js";
+import {
+  GmailError,
+  type GmailClient,
+  type GmailMessageDetail,
+} from "../../tools/gmail/gmail-client.js";
 import { evaluateInboxPolicy, type PolicyOptions } from "./policy.js";
 import { LabelManager } from "./label-manager.js";
 import type { ThreadInputForClassification } from "./prompt.js";
@@ -456,8 +460,7 @@ export async function runInboxCleanup(
     // 6. Evaluate Policy & Execute Labeling
     for (let i = 0; i < details.length; i++) {
       const detail = details[i]!;
-      const classification =
-        classMap.get(detail.id) ??
+      const classification = classMap.get(detail.id) ??
         classRes.classifications[i] ?? {
           category: "other",
           importance: "normal",
@@ -482,15 +485,15 @@ export async function runInboxCleanup(
         const existingIds = new Set(detail.labelIds ?? []);
         try {
           const targetAddLabelIds = hasLabelsToApply
-            ? (await labelManager.resolveLabelIds(policy.labelsToApply, true, runOpts?.signal)).filter(
-                (id) => !existingIds.has(id),
-              )
+            ? (
+                await labelManager.resolveLabelIds(policy.labelsToApply, true, runOpts?.signal)
+              ).filter((id) => !existingIds.has(id))
             : [];
 
           const targetRemoveLabelIds = hasLabelsToRemove
-            ? (await labelManager.resolveLabelIds(policy.labelsToRemove, false, runOpts?.signal)).filter(
-                (id) => existingIds.has(id) || id === "INBOX",
-              )
+            ? (
+                await labelManager.resolveLabelIds(policy.labelsToRemove, false, runOpts?.signal)
+              ).filter((id) => existingIds.has(id) || id === "INBOX")
             : [];
 
           if (targetAddLabelIds.length > 0 || targetRemoveLabelIds.length > 0) {
@@ -548,10 +551,22 @@ export async function runInboxCleanup(
         actionRequired: classification.actionRequired,
         suggestedAction: classification.suggestedAction,
         confidence: classification.confidence,
-        labelsApplied: dryRun ? policy.labelsToApply : (error ? [] : (hasLabelsToApply ? policy.labelsToApply : [])),
-        labelsRemoved: dryRun ? policy.labelsToRemove : (error ? [] : (hasLabelsToRemove ? policy.labelsToRemove : [])),
+        labelsApplied: dryRun
+          ? policy.labelsToApply
+          : error
+            ? []
+            : hasLabelsToApply
+              ? policy.labelsToApply
+              : [],
+        labelsRemoved: dryRun
+          ? policy.labelsToRemove
+          : error
+            ? []
+            : hasLabelsToRemove
+              ? policy.labelsToRemove
+              : [],
         retainedInInbox: policy.keepInInbox,
-        status: dryRun ? "dry_run" : (error ? "failed" : "applied"),
+        status: dryRun ? "dry_run" : error ? "failed" : "applied",
         processedAt: new Date().toISOString(),
         error,
       });

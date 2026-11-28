@@ -100,8 +100,7 @@ async function main(): Promise<void> {
   if (opts.filter) {
     fixtures = fixtures.filter(
       (f) =>
-        f.id.toLowerCase().includes(opts.filter!) ||
-        f.name.toLowerCase().includes(opts.filter!),
+        f.id.toLowerCase().includes(opts.filter!) || f.name.toLowerCase().includes(opts.filter!),
     );
     if (fixtures.length === 0) {
       console.error(`Error: No fixtures matched filter "${opts.filter}".`);
@@ -121,7 +120,9 @@ async function main(): Promise<void> {
     console.log(`${symbol} [${res.fixtureId}]`);
     console.log(`       Name:         ${res.name}`);
     console.log(`       Tools:        [${res.actualTools.join(", ")}]`);
-    console.log(`       Steps:        ${res.actualSteps} (within bounds: ${res.stepsWithinBounds})`);
+    console.log(
+      `       Steps:        ${res.actualSteps} (within bounds: ${res.stepsWithinBounds})`,
+    );
     console.log(`       Termination:  ${res.actualTerminationReason}`);
 
     if (opts.verbose) {
@@ -149,7 +150,9 @@ async function main(): Promise<void> {
   }
 
   console.log("--------------------------------------------------------------------------------");
-  console.log(`Summary: ${report.passed}/${report.total} passed (${formatPct(report.passRate)}) in ${(report.durationMs).toFixed(1)}ms`);
+  console.log(
+    `Summary: ${report.passed}/${report.total} passed (${formatPct(report.passRate)}) in ${report.durationMs.toFixed(1)}ms`,
+  );
   console.log("================================================================================\n");
 
   if (report.failed > 0) {

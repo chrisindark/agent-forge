@@ -2,7 +2,11 @@ import { describe, expect, it, beforeAll, afterAll } from "vitest";
 import { EventPublisher } from "../src/core/tracing/events.js";
 import { MemoryTriageStore } from "../src/agents/gmail-assistant/storage/memory-store.js";
 import { SqliteTriageStore } from "../src/agents/gmail-assistant/storage/sqlite-store.js";
-import type { TriageRecord, TriageRunRecord, TriageStore } from "../src/agents/gmail-assistant/storage/types.js";
+import type {
+  TriageRecord,
+  TriageRunRecord,
+  TriageStore,
+} from "../src/agents/gmail-assistant/storage/types.js";
 
 function makeSampleRecord(tenantId: string, messageId: string, category = "work"): TriageRecord {
   return {
@@ -32,7 +36,10 @@ function runTriageStoreTestSuite(name: string, storeFactory: () => TriageStore) 
       await store.init();
 
       expect(await store.isProcessed("personal", "msg-1")).toBe(false);
-      expect(await store.filterUnprocessed("personal", ["msg-1", "msg-2"])).toEqual(["msg-1", "msg-2"]);
+      expect(await store.filterUnprocessed("personal", ["msg-1", "msg-2"])).toEqual([
+        "msg-1",
+        "msg-2",
+      ]);
 
       await store.recordBatch([
         makeSampleRecord("personal", "msg-1", "finance"),
@@ -43,7 +50,9 @@ function runTriageStoreTestSuite(name: string, storeFactory: () => TriageStore) 
       expect(await store.isProcessed("personal", "msg-2")).toBe(true);
       expect(await store.isProcessed("personal", "msg-3")).toBe(false);
 
-      expect(await store.filterUnprocessed("personal", ["msg-1", "msg-2", "msg-3"])).toEqual(["msg-3"]);
+      expect(await store.filterUnprocessed("personal", ["msg-1", "msg-2", "msg-3"])).toEqual([
+        "msg-3",
+      ]);
 
       const rec = await store.getRecord("personal", "msg-1");
       expect(rec?.messageId).toBe("msg-1");
@@ -316,7 +325,10 @@ function runTriageStoreTestSuite(name: string, storeFactory: () => TriageStore) 
 }
 
 runTriageStoreTestSuite("MemoryTriageStore", () => new MemoryTriageStore());
-runTriageStoreTestSuite("SqliteTriageStore (in-memory)", () => new SqliteTriageStore({ dbPath: ":memory:" }));
+runTriageStoreTestSuite(
+  "SqliteTriageStore (in-memory)",
+  () => new SqliteTriageStore({ dbPath: ":memory:" }),
+);
 
 describe("SqliteTriageStore: schema migration", () => {
   it("migrates a pre-existing DB (old schema) without data loss", async () => {
@@ -407,11 +419,7 @@ describe("SqliteTriageStore: schema migration", () => {
 describe("SqliteTriageStore: retention & orphan reaping", () => {
   let store: SqliteTriageStore;
 
-  function seedRun(
-    runId: string,
-    status: TriageRunRecord["status"],
-    startedAt: string,
-  ): void {
+  function seedRun(runId: string, status: TriageRunRecord["status"], startedAt: string): void {
     store.recordRun({
       runId,
       tenantId: "personal",
@@ -426,12 +434,7 @@ describe("SqliteTriageStore: retention & orphan reaping", () => {
     });
   }
 
-  function seedEvent(
-    publisher: EventPublisher,
-    tenantId: string,
-    type: string,
-    ts: string,
-  ): void {
+  function seedEvent(publisher: EventPublisher, tenantId: string, type: string, ts: string): void {
     const event = publisher.info(type, { seeded: true });
     // Seeded historical timestamps: write then patch ts directly via store internals
     store.appendEvents(tenantId, [{ ...event, ts }]);
@@ -448,7 +451,11 @@ describe("SqliteTriageStore: retention & orphan reaping", () => {
 
   it("pruneEvents deletes only events older than the cutoff, per tenant", () => {
     const old = new EventPublisher({ runId: "prune-old", source: "gmail", tenantId: "personal" });
-    const fresh = new EventPublisher({ runId: "prune-fresh", source: "gmail", tenantId: "personal" });
+    const fresh = new EventPublisher({
+      runId: "prune-fresh",
+      source: "gmail",
+      tenantId: "personal",
+    });
     const other = new EventPublisher({ runId: "prune-other", source: "gmail", tenantId: "work" });
 
     const cutoff = "2026-11-13T00:00:00.000Z";

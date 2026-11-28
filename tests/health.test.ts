@@ -23,7 +23,9 @@ function mockFetch(routes: Record<string, Response>): typeof fetch {
 
 describe("GatewayClient", () => {
   it("sends X-API-Key and resolves relative to baseUrl", async () => {
-    const fetchImpl = vi.fn(async () => jsonResponse(200, { hello: "world" })) as unknown as typeof fetch;
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse(200, { hello: "world" }),
+    ) as unknown as typeof fetch;
     const client = new GatewayClient({
       baseUrl: "http://localhost:8000/",
       apiKey: "eg_secret",
@@ -49,7 +51,10 @@ describe("GatewayClient", () => {
 
   it("classifies 429 as retryable quota with Retry-After (SPEC §11)", async () => {
     const fetchImpl = (async () =>
-      new Response("slow down", { status: 429, headers: { "Retry-After": "2" } })) as unknown as typeof fetch;
+      new Response("slow down", {
+        status: 429,
+        headers: { "Retry-After": "2" },
+      })) as unknown as typeof fetch;
     const client = new GatewayClient({ baseUrl: "http://x", apiKey: "k", fetchImpl });
     const err = await client.get("/api/v1/x").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(GatewayError);

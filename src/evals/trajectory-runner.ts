@@ -62,7 +62,7 @@ export function assertTrajectory(
   fixture: TrajectoryFixture,
   result: AgentResult,
   events: RunEvent[],
-  toolInvocations: Array<{ step: number; name: string; args: Record<string, any> }>,
+  toolInvocations: Array<{ step: number; name: string; args: Record<string, unknown> }>,
 ): TrajectoryAssertionResult {
   const failures: string[] = [];
   const argumentErrors: string[] = [];
@@ -137,12 +137,15 @@ export function assertTrajectory(
         try {
           const outcome = assertion.assert(inv.args);
           if (outcome === false || typeof outcome === "string") {
-            const errStr = typeof outcome === "string" ? outcome : `Argument check failed for tool "${inv.name}" at step ${inv.step}`;
+            const errStr =
+              typeof outcome === "string"
+                ? outcome
+                : `Argument check failed for tool "${inv.name}" at step ${inv.step}`;
             argumentErrors.push(errStr);
             failures.push(errStr);
           }
-        } catch (err: any) {
-          const errStr = `Argument check threw for "${inv.name}": ${err.message}`;
+        } catch (err) {
+          const errStr = `Argument check threw for "${inv.name}": ${err instanceof Error ? err.message : String(err)}`;
           argumentErrors.push(errStr);
           failures.push(errStr);
         }
@@ -289,7 +292,9 @@ export function createHermeticTestEnvironment(agentType: "echo-ops" | "gmail-ass
                   { name: "From", value: "billing@acme.corp" },
                   { name: "Date", value: "2026-11-15T10:00:00Z" },
                 ],
-                body: { data: Buffer.from("Invoice amount: $120.00", "utf-8").toString("base64url") },
+                body: {
+                  data: Buffer.from("Invoice amount: $120.00", "utf-8").toString("base64url"),
+                },
               },
             }),
             { status: 200, headers: { "Content-Type": "application/json" } },
@@ -303,10 +308,10 @@ export function createHermeticTestEnvironment(agentType: "echo-ops" | "gmail-ass
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
         }
-        return new Response(
-          JSON.stringify({ id: "msg-inv-99", labelIds: ["INBOX"] }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+        return new Response(JSON.stringify({ id: "msg-inv-99", labelIds: ["INBOX"] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
       }) as unknown as typeof fetch,
     });
 
@@ -336,7 +341,7 @@ export async function runTrajectoryFixture(
 
   const llm = new ReplayLlm(fixture.turns);
   const events: RunEvent[] = [];
-  const toolInvocations: Array<{ step: number; name: string; args: Record<string, any> }> = [];
+  const toolInvocations: Array<{ step: number; name: string; args: Record<string, unknown> }> = [];
 
   let currentStep = 0;
   const result = await runAgent(fixture.userPrompt, {
@@ -352,11 +357,13 @@ export async function runTrajectoryFixture(
       } else if (event.type === "tool_call") {
         const lastResp = llm.responses[llm.responses.length - 1];
         const tc = lastResp?.message.tool_calls?.find((c) => c.function.name === event.name);
-        let parsedArgs: Record<string, any> = {};
+        let parsedArgs: Record<string, unknown> = {};
         if (tc) {
           try {
-            parsedArgs = JSON.parse(tc.function.arguments);
-          } catch {}
+            parsedArgs = JSON.parse(tc.function.arguments) as Record<string, unknown>;
+          } catch {
+            // Unparseable recorded arguments stay `{}`; the assertion reports the miss.
+          }
         }
         toolInvocations.push({ step: currentStep, name: event.name, args: parsedArgs });
       }

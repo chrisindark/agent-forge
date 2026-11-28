@@ -24,6 +24,10 @@ npm test                  # hermetic; works with no gateway at all
 | `npm run coverage:check` | compares the last coverage summary against `scripts/coverage-thresholds.mjs` | no |
 | `npm run build` | `tsc -p tsconfig.build.json` → `dist/` (ESM JS + `.d.ts` + sourcemaps) | no |
 | `npm run docs:check` | validates `docs/capability-evidence.json` against tests, exports, and README bullets | no |
+| `npm run lint` | ESLint (flat config, type-unaware) over every `.ts` file outside build output | no |
+| `npm run lint:fix` | same, applying safe autofixes | no |
+| `npm run format` | Prettier `--write` over everything not in `.prettierignore` | no |
+| `npm run format:check` | Prettier `--check`, used by CI | no |
 | `npm run check` | the aggregate gate: `typecheck && test && build && docs:check` | no |
 | `npm run smoke` | `tsx src/smoke.ts` — live single-turn probe hitting a real gateway | **yes** |
 | `npm run eval` | classification evaluation over the fixture dataset | no |
@@ -37,7 +41,8 @@ npm test                  # hermetic; works with no gateway at all
 
 All four gates (typecheck, test, build, docs:check — or just `npm run check`)
 must pass before any commit is accepted — see
-[CONTRIBUTING.md](./CONTRIBUTING.md).
+[CONTRIBUTING.md](./CONTRIBUTING.md). CI additionally runs `npm run lint` and
+`npm run format:check` ahead of the aggregate gate.
 
 ## Module format — read this first (ADR 0001)
 

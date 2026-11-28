@@ -45,7 +45,11 @@ export class ToolExecutor {
   private readonly defaultTimeoutMs: number;
   private readonly mutationBudget?: number;
   private readonly approvalHandler?: ToolApprovalHandler;
-  private readonly onApprovalDecision?: (request: ToolApprovalRequest, approved: boolean, reason?: string) => void;
+  private readonly onApprovalDecision?: (
+    request: ToolApprovalRequest,
+    approved: boolean,
+    reason?: string,
+  ) => void;
   private mutationsExecuted = 0;
 
   constructor(
@@ -77,7 +81,9 @@ export class ToolExecutor {
    */
   async run(call: ToolCall, ctx: ToolContext): Promise<ToolOutcome> {
     const startedAt = Date.now();
-    const finish = (partial: Omit<ToolOutcome, "toolCallId" | "name" | "durationMs">): ToolOutcome => ({
+    const finish = (
+      partial: Omit<ToolOutcome, "toolCallId" | "name" | "durationMs">,
+    ): ToolOutcome => ({
       toolCallId: call.id,
       name: call.function.name,
       durationMs: Date.now() - startedAt,
@@ -149,7 +155,9 @@ export class ToolExecutor {
           approved = false;
         }
 
-        const decisionReason = approved ? undefined : `Approval denied for mutating tool "${tool.name}".`;
+        const decisionReason = approved
+          ? undefined
+          : `Approval denied for mutating tool "${tool.name}".`;
         this.onApprovalDecision?.(approvalReq, approved, decisionReason);
 
         if (!approved) {
@@ -193,10 +201,7 @@ export class ToolExecutor {
   }
 }
 
-function classifyThrown(
-  err: unknown,
-  timeoutMs: number,
-): { code: ToolErrorCode; message: string } {
+function classifyThrown(err: unknown, timeoutMs: number): { code: ToolErrorCode; message: string } {
   if (err instanceof ToolTimeoutError) {
     return { code: "timeout", message: `Tool timed out after ${timeoutMs}ms` };
   }

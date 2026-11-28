@@ -93,7 +93,8 @@ export function evaluateCoverage(summary, config = COVERAGE_THRESHOLDS) {
     report.global[metric] = {
       pct: measuredGlobal[metric],
       threshold: config.global[metric],
-      passed: config.global[metric] === undefined || measuredGlobal[metric] >= config.global[metric],
+      passed:
+        config.global[metric] === undefined || measuredGlobal[metric] >= config.global[metric],
     };
   }
 
@@ -111,7 +112,8 @@ export function evaluateCoverage(summary, config = COVERAGE_THRESHOLDS) {
         report.modules[modName][metric] = {
           pct: measuredMod[metric],
           threshold: modThresholds[metric],
-          passed: modThresholds[metric] === undefined || measuredMod[metric] >= modThresholds[metric],
+          passed:
+            modThresholds[metric] === undefined || measuredMod[metric] >= modThresholds[metric],
         };
       }
     }
@@ -174,15 +176,19 @@ function main() {
   console.log("                       AGENT FORGE COVERAGE GATE                                ");
   console.log("================================================================================");
 
-  console.log(`Global: lines=${evalResult.report.global.lines.pct}% (≥${evalResult.report.global.lines.threshold}%), ` +
-              `stmts=${evalResult.report.global.statements.pct}% (≥${evalResult.report.global.statements.threshold}%), ` +
-              `funcs=${evalResult.report.global.functions.pct}% (≥${evalResult.report.global.functions.threshold}%), ` +
-              `branches=${evalResult.report.global.branches.pct}% (≥${evalResult.report.global.branches.threshold}%)`);
+  console.log(
+    `Global: lines=${evalResult.report.global.lines.pct}% (≥${evalResult.report.global.lines.threshold}%), ` +
+      `stmts=${evalResult.report.global.statements.pct}% (≥${evalResult.report.global.statements.threshold}%), ` +
+      `funcs=${evalResult.report.global.functions.pct}% (≥${evalResult.report.global.functions.threshold}%), ` +
+      `branches=${evalResult.report.global.branches.pct}% (≥${evalResult.report.global.branches.threshold}%)`,
+  );
 
   for (const [modName, metrics] of Object.entries(evalResult.report.modules)) {
-    console.log(`Module [${modName}]: lines=${metrics.lines.pct}% (≥${metrics.lines.threshold}%), ` +
-                `funcs=${metrics.functions.pct}% (≥${metrics.functions.threshold}%), ` +
-                `branches=${metrics.branches.pct}% (≥${metrics.branches.threshold}%)`);
+    console.log(
+      `Module [${modName}]: lines=${metrics.lines.pct}% (≥${metrics.lines.threshold}%), ` +
+        `funcs=${metrics.functions.pct}% (≥${metrics.functions.threshold}%), ` +
+        `branches=${metrics.branches.pct}% (≥${metrics.branches.threshold}%)`,
+    );
   }
 
   if (evalResult.failures.length > 0) {

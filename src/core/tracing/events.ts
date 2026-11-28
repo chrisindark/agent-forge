@@ -72,9 +72,7 @@ const SAFE_CACHE_INFO_KEYS = [
   "exact_hash",
 ] as const;
 
-function sanitizeCacheInfo(
-  info: unknown,
-): Record<string, unknown> | undefined {
+function sanitizeCacheInfo(info: unknown): Record<string, unknown> | undefined {
   if (info === null || typeof info !== "object") return undefined;
   const input = info as Record<string, unknown>;
   const safe: Record<string, unknown> = {};
@@ -221,11 +219,7 @@ export class EventPublisher {
   }
 
   /** Builds an envelope event, fans it out to every sink, and returns it. */
-  emit(
-    type: string,
-    level: AgentEventLevel,
-    data?: Record<string, unknown>,
-  ): AgentEvent {
+  emit(type: string, level: AgentEventLevel, data?: Record<string, unknown>): AgentEvent {
     return this.dispatch({
       runId: this.runId,
       type,

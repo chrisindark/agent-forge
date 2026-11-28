@@ -11,12 +11,7 @@ import { LlmClient } from "../../core/llm-client.js";
 import { EventPublisher } from "../../core/tracing/events.js";
 import { ToolExecutor } from "../../core/tools/executor.js";
 import { ToolRegistry } from "../../core/tools/registry.js";
-import {
-  type AgentResult,
-  type RunEvent,
-  type TokenUsage,
-  emptyUsage,
-} from "../../core/types.js";
+import { type AgentResult, type RunEvent, type TokenUsage, emptyUsage } from "../../core/types.js";
 import { GmailClient } from "../../tools/gmail/gmail-client.js";
 import {
   GMAIL_ASSISTANT_SYSTEM_PROMPT,
@@ -47,16 +42,8 @@ import {
   rollbackRun as execRollbackRun,
   type RollbackOptions,
 } from "./rollback.js";
-import {
-  DaemonRunner,
-  createDaemonRunner,
-  type DaemonOptions,
-} from "./daemon.js";
-import type {
-  RollbackItemResult,
-  RollbackRunResult,
-  TriageStore,
-} from "./storage/types.js";
+import { type DaemonRunner, createDaemonRunner, type DaemonOptions } from "./daemon.js";
+import type { RollbackItemResult, RollbackRunResult, TriageStore } from "./storage/types.js";
 import { SqliteTriageStore } from "./storage/sqlite-store.js";
 
 export interface CreateGmailAssistantOptions {
@@ -177,8 +164,7 @@ export function createGmailAssistantAgent(opts: CreateGmailAssistantOptions): Gm
       // EventPublisher as `AgentEvent`s (bridged core events included), while
       // the legacy `onEvent` channel keeps receiving raw core `RunEvent`s.
       const publisher = new EventPublisher({
-        runId:
-          runOpts?.runId ?? `classify-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        runId: runOpts?.runId ?? `classify-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         parentRunId: runOpts?.parentRunId,
         source: "gmail",
         agent: "gmail-assistant",

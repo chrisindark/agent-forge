@@ -34,7 +34,8 @@ describe("LlmClient.chat", () => {
 
     await client.chat({ model: "openai/gpt-oss-20b", messages, temperature: 0.2, maxTokens: 1024 });
 
-    const [url, init] = (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0]!;
+    const [url, init] = (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock
+      .calls[0]!;
     expect(url).toBe("http://localhost:8000/api/v1/chat/completions");
     const headers = init.headers as Record<string, string>;
     expect(headers["X-API-Key"]).toBe("eg_test");
@@ -59,7 +60,10 @@ describe("LlmClient.chat", () => {
     const client = makeClient(fetchImpl);
 
     await client.chat({ model: "m", messages });
-    let body = JSON.parse((fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0]![1].body as string);
+    let body = JSON.parse(
+      (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0]![1]
+        .body as string,
+    );
     expect(body).not.toHaveProperty("tools");
     expect(body).not.toHaveProperty("tool_choice");
 
@@ -67,11 +71,17 @@ describe("LlmClient.chat", () => {
       model: "m",
       messages,
       tools: [
-        { type: "function", function: { name: "t", description: "d", parameters: { type: "object" } } },
+        {
+          type: "function",
+          function: { name: "t", description: "d", parameters: { type: "object" } },
+        },
       ],
       toolChoice: "auto",
     });
-    body = JSON.parse((fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[1]![1].body as string);
+    body = JSON.parse(
+      (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[1]![1]
+        .body as string,
+    );
     expect(body.tool_choice).toBe("auto");
     expect(body.tools).toHaveLength(1);
   });
@@ -80,7 +90,10 @@ describe("LlmClient.chat", () => {
     const fetchImpl = vi.fn(async () => completion(baseCompletion)) as unknown as typeof fetch;
     const client = makeClient(fetchImpl);
     await client.chat({ model: "m", messages, sessionId: "s-1" });
-    const body = JSON.parse((fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0]![1].body as string);
+    const body = JSON.parse(
+      (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0]![1]
+        .body as string,
+    );
     expect(body.session_id).toBe("s-1");
   });
 
@@ -97,7 +110,11 @@ describe("LlmClient.chat", () => {
                 content: null,
                 reasoning_content: "thinking...", // gateway-only field: dropped
                 tool_calls: [
-                  { id: "call_1", type: "function", function: { name: "gateway_health", arguments: "{}" } },
+                  {
+                    id: "call_1",
+                    type: "function",
+                    function: { name: "gateway_health", arguments: "{}" },
+                  },
                 ],
               },
               finish_reason: "tool_calls",
@@ -107,12 +124,18 @@ describe("LlmClient.chat", () => {
           cache_info: { source: "llm", cache_hit: false, exact_hash: "abc" },
         },
         { "X-Cache": "MISS" },
-      )) as unknown as typeof fetch;
+      ),
+    ) as unknown as typeof fetch;
 
     const resp = await makeClient(fetchImpl).chat({
       model: "openai/gpt-oss-20b",
       messages,
-      tools: [{ type: "function", function: { name: "gateway_health", description: "d", parameters: { type: "object" } } }],
+      tools: [
+        {
+          type: "function",
+          function: { name: "gateway_health", description: "d", parameters: { type: "object" } },
+        },
+      ],
     });
 
     expect(resp.requestedModel).toBe("openai/gpt-oss-20b");
@@ -131,7 +154,9 @@ describe("LlmClient.chat", () => {
 
   it("maps 401 to a fatal GatewayError (SPEC §11)", async () => {
     const fetchImpl = (async () =>
-      new Response(JSON.stringify({ detail: "Invalid or inactive API Key." }), { status: 401 })) as unknown as typeof fetch;
+      new Response(JSON.stringify({ detail: "Invalid or inactive API Key." }), {
+        status: 401,
+      })) as unknown as typeof fetch;
     const err = await makeClient(fetchImpl)
       .chat({ model: "m", messages })
       .catch((e: unknown) => e);
@@ -142,15 +167,21 @@ describe("LlmClient.chat", () => {
 
   it("maps 429 with Retry-After to retryable quota (SPEC §11)", async () => {
     const fetchImpl = (async () =>
-      new Response("rate limited", { status: 429, headers: { "Retry-After": "3" } })) as unknown as typeof fetch;
-    const err = (await makeClient(fetchImpl).chat({ model: "m", messages }).catch((e: unknown) => e)) as GatewayError;
+      new Response("rate limited", {
+        status: 429,
+        headers: { "Retry-After": "3" },
+      })) as unknown as typeof fetch;
+    const err = (await makeClient(fetchImpl)
+      .chat({ model: "m", messages })
+      .catch((e: unknown) => e)) as GatewayError;
     expect(err.kind).toBe("quota");
     expect(err.retryAfterMs).toBe(3000);
     expect(err.fatal).toBe(false);
   });
 
   it("throws a GatewayError when the response has no choices", async () => {
-    const fetchImpl = (async () => completion({ model: "m", choices: [] })) as unknown as typeof fetch;
+    const fetchImpl = (async () =>
+      completion({ model: "m", choices: [] })) as unknown as typeof fetch;
     const err = await makeClient(fetchImpl)
       .chat({ model: "m", messages })
       .catch((e: unknown) => e);
@@ -159,7 +190,8 @@ describe("LlmClient.chat", () => {
   });
 
   it("normalizes a missing usage block to zeros", async () => {
-    const fetchImpl = (async () => completion({ model: "m", choices: baseCompletion.choices })) as unknown as typeof fetch;
+    const fetchImpl = (async () =>
+      completion({ model: "m", choices: baseCompletion.choices })) as unknown as typeof fetch;
     const resp = await makeClient(fetchImpl).chat({ model: "m", messages });
     expect(resp.usage).toEqual({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
   });

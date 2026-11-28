@@ -62,9 +62,7 @@ export interface ToolApprovalRequest {
 }
 
 /** Evaluates whether a mutating tool execution is permitted. */
-export type ToolApprovalHandler = (
-  request: ToolApprovalRequest,
-) => Promise<boolean> | boolean;
+export type ToolApprovalHandler = (request: ToolApprovalRequest) => Promise<boolean> | boolean;
 
 /**
  * A callable tool: a plain object with a name, description, schema, and async
@@ -86,6 +84,15 @@ export interface ToolDef<A = unknown> {
   /** v2: mutating tools require an approval gate + mutation budget (SPEC §3.2). */
   mutating?: boolean;
 }
+
+/**
+ * Erased tool definition for heterogeneous collections (a registry, an agent's
+ * tool list). Handlers are contravariant in their args, so a homogeneous
+ * collection cannot be typed without erasing them; each tool's own zod schema
+ * stays authoritative for validation, so nothing unsafe is executed.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type AnyToolDef = ToolDef<any>;
 
 /** Tool definition as sent to the LLM (`tools[]` entry). */
 export interface OpenAIToolDef {

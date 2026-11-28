@@ -4,7 +4,7 @@
  * Read-only wrappers over `/api/v1/analytics/...` and `/api/v1/llm-usage/`.
  */
 import { z } from "zod";
-import type { ToolDef } from "../../core/types.js";
+import type { ToolContext, ToolDef } from "../../core/types.js";
 import type { GatewayClient } from "../../core/gateway/gateway-client.js";
 
 function buildQuery(params: Record<string, string | number | boolean | undefined>): string {
@@ -43,9 +43,12 @@ export function createCacheDashboardTool(client: GatewayClient): ToolDef<CacheDa
       "Fetch Echo Gate's cache performance dashboard (KPIs + cache performance: hit rate, " +
       "rough savings) for the given time range. Read-only.",
     schema: CacheDashboardArgs,
-    handler: async (args: CacheDashboardArgs, ctx: any) => {
+    handler: async (args: CacheDashboardArgs, ctx: ToolContext) => {
       const query = buildQuery({ time_range: args.time_range });
-      const dashboard = await client.get<unknown>(`/api/v1/analytics/dashboard${query}`, ctx.signal);
+      const dashboard = await client.get<unknown>(
+        `/api/v1/analytics/dashboard${query}`,
+        ctx.signal,
+      );
       return { dashboard };
     },
   };
@@ -65,7 +68,7 @@ export function createLatencyReportTool(client: GatewayClient): ToolDef<LatencyR
       "Fetch Echo Gate's latency distribution report per time range (where time went across requests). " +
       "Read-only.",
     schema: LatencyReportArgs,
-    handler: async (args: LatencyReportArgs, ctx: any) => {
+    handler: async (args: LatencyReportArgs, ctx: ToolContext) => {
       const query = buildQuery({ time_range: args.time_range });
       const report = await client.get<unknown>(`/api/v1/analytics/latency${query}`, ctx.signal);
       return { report };
@@ -83,7 +86,14 @@ const ListUsageArgs = z.object({
     .string()
     .optional()
     .describe("End of the window (ISO-8601 timestamp, e.g. 2026-11-28T00:00:00Z)."),
-  limit: z.number().int().positive().max(1000).optional().default(50).describe("Max usage rows to return."),
+  limit: z
+    .number()
+    .int()
+    .positive()
+    .max(1000)
+    .optional()
+    .default(50)
+    .describe("Max usage rows to return."),
 });
 
 export type ListUsageArgs = z.infer<typeof ListUsageArgs>;
@@ -95,7 +105,7 @@ export function createListUsageTool(client: GatewayClient): ToolDef<ListUsageArg
       "List Echo Gate LLM usage/spend rows (one per billed call: model, tokens, cost, timestamp) for a " +
       "start/end window. This is the historical usage record; for aggregates use cache_dashboard. Read-only.",
     schema: ListUsageArgs,
-    handler: async (args: ListUsageArgs, ctx: any) => {
+    handler: async (args: ListUsageArgs, ctx: ToolContext) => {
       const query = buildQuery({
         start_time: args.start_time,
         end_time: args.end_time,

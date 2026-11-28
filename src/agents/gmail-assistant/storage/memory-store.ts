@@ -65,10 +65,7 @@ export class MemoryTriageStore implements TriageStore {
     return list.slice(offset, offset + limit);
   }
 
-  countRecords(
-    tenantId: string,
-    options?: ListRecordsOptions,
-  ): number {
+  countRecords(tenantId: string, options?: ListRecordsOptions): number {
     let list = Array.from(this.records.values()).filter((r) => r.tenantId === tenantId);
     if (options?.runId) {
       list = list.filter((r) => r.runId === options.runId);
@@ -165,11 +162,7 @@ export class MemoryTriageStore implements TriageStore {
     }
   }
 
-  applyRecordAction(
-    tenantId: string,
-    messageId: string,
-    labelsRemoved: string[],
-  ): void {
+  applyRecordAction(tenantId: string, messageId: string, labelsRemoved: string[]): void {
     const rec = this.records.get(`${tenantId}:${messageId}`);
     if (rec) {
       rec.status = "applied";
@@ -184,23 +177,15 @@ export class MemoryTriageStore implements TriageStore {
     }
   }
 
-  listEvents(
-    tenantId: string,
-    runId: string,
-    options?: ListEventsOptions,
-  ): AgentEvent[] {
+  listEvents(tenantId: string, runId: string, options?: ListEventsOptions): AgentEvent[] {
     const limit = options?.limit ?? 1000;
     return Array.from(this.events.values())
       .filter(
         (e) =>
           e.tenantId === tenantId &&
-          (e.runId === runId ||
-            (options?.includeDescendants && e.parentRunId === runId)),
+          (e.runId === runId || (options?.includeDescendants && e.parentRunId === runId)),
       )
-      .sort(
-        (a, b) =>
-          new Date(a.ts).getTime() - new Date(b.ts).getTime() || a.seq - b.seq,
-      )
+      .sort((a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime() || a.seq - b.seq)
       .slice(0, limit);
   }
 

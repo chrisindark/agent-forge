@@ -19,13 +19,14 @@ interface PackageJson {
 }
 
 const root = path.resolve(import.meta.dirname, "..");
-const pkg = JSON.parse(
-  readFileSync(path.join(root, "package.json"), "utf8"),
-) as PackageJson;
+const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as PackageJson;
 
 /** `./dist/x.js` -> `src/x.ts` so the target can be checked without a build. */
 function sourceFor(distTarget: string): string {
-  const rel = distTarget.replace(/^\.\/dist\//, "").replace(/\.d\.ts$/, ".ts").replace(/\.js$/, ".ts");
+  const rel = distTarget
+    .replace(/^\.\/dist\//, "")
+    .replace(/\.d\.ts$/, ".ts")
+    .replace(/\.js$/, ".ts");
   return path.join(root, "src", rel);
 }
 
@@ -58,14 +59,14 @@ describe("package.json publish metadata", () => {
     expect(root_.import).toBe("./dist/index.js");
 
     for (const target of exportTargets(exportsMap)) {
-      const resolved = target === "./package.json" ? path.join(root, "package.json") : sourceFor(target);
+      const resolved =
+        target === "./package.json" ? path.join(root, "package.json") : sourceFor(target);
       expect(existsSync(resolved), `${target} must have a source counterpart`).toBe(true);
     }
   });
 
   it("points any future bin entry at built files, never TypeScript sources", () => {
-    const bins =
-      typeof pkg.bin === "string" ? [pkg.bin] : Object.values(pkg.bin ?? {});
+    const bins = typeof pkg.bin === "string" ? [pkg.bin] : Object.values(pkg.bin ?? {});
     for (const target of bins) {
       expect(target.startsWith("./dist/")).toBe(true);
       expect(target.endsWith(".js")).toBe(true);

@@ -48,12 +48,20 @@ import "dotenv/config";
 import { resolve } from "node:path";
 import { loadConfig } from "../src/core/config.js";
 import { createGmailAssistantAgent } from "../src/agents/gmail-assistant/agent.js";
-import { createStoreEventSink, SqliteTriageStore } from "../src/agents/gmail-assistant/storage/sqlite-store.js";
+import {
+  createStoreEventSink,
+  SqliteTriageStore,
+} from "../src/agents/gmail-assistant/storage/sqlite-store.js";
 import {
   GmailAccountStore,
   resolveAndVerifyGmailAccount,
 } from "../src/tools/gmail/account-store.js";
-import { EventPublisher, stderrNdjsonSink, type AgentEvent, type AgentEventSink } from "../src/core/tracing/events.js";
+import {
+  EventPublisher,
+  stderrNdjsonSink,
+  type AgentEvent,
+  type AgentEventSink,
+} from "../src/core/tracing/events.js";
 import { RunTracer } from "../src/core/tracing/run-tracer.js";
 import type { CleanupRunReport } from "../src/agents/gmail-assistant/cleanup-runner.js";
 
@@ -125,7 +133,10 @@ function parseArgs(args: string[]): CliOptions {
         options.events = [];
       } else {
         const sinks: EventsSink[] = [];
-        for (const token of val.split(",").map((t) => t.trim()).filter(Boolean)) {
+        for (const token of val
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean)) {
           if (token !== "sqlite" && token !== "stderr") {
             throw new Error(
               `Unsupported --events value "${token}". Supported: sqlite, stderr, off.`,
@@ -142,8 +153,7 @@ function parseArgs(args: string[]): CliOptions {
       options.tenantId = arg.slice("--tenant=".length).trim() || undefined;
     } else if (arg.startsWith("--batch=")) {
       const val = parseInt(arg.slice("--batch=".length), 10);
-      if (!isNaN(val) && val > 0)
-        options.batchSize = Math.min(50, Math.max(1, val));
+      if (!isNaN(val) && val > 0) options.batchSize = Math.min(50, Math.max(1, val));
     } else if (arg.startsWith("--limit=")) {
       const val = parseInt(arg.slice("--limit=".length), 10);
       if (!isNaN(val) && val > 0) options.maxTotalMessages = val;
@@ -275,12 +285,8 @@ async function run(opts: CliOptions): Promise<void> {
     return;
   }
 
-  const dbPath = resolve(
-    process.cwd(),
-    `data/${tenantId}/triage.db`,
-  );
-  const runId =
-    opts.runId ?? `cleanup-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const dbPath = resolve(process.cwd(), `data/${tenantId}/triage.db`);
+  const runId = opts.runId ?? `cleanup-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
   const store = new SqliteTriageStore({
     baseDir: dataDir,
@@ -303,14 +309,13 @@ async function run(opts: CliOptions): Promise<void> {
     sinks: eventSinks,
   });
   const tracer = new RunTracer({
-    onWriteError:
-      opts.json
-        ? (err) => {
-            tracerErrorPublisher.warn("tracer.write_failed", {
-              error: err instanceof Error ? err.message : String(err),
-            });
-          }
-        : undefined,
+    onWriteError: opts.json
+      ? (err) => {
+          tracerErrorPublisher.warn("tracer.write_failed", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      : undefined,
   });
   const traceSink = tracer.createSink(runId);
 
@@ -333,8 +338,7 @@ async function run(opts: CliOptions): Promise<void> {
     }
   }
 
-  const effectiveRpm =
-    opts.rpm ?? (config.AGENT_PROVIDER === "gemini" ? 12 : undefined);
+  const effectiveRpm = opts.rpm ?? (config.AGENT_PROVIDER === "gemini" ? 12 : undefined);
 
   if (!opts.json) {
     const accountDisplay = creds.emailAddress
@@ -343,12 +347,8 @@ async function run(opts: CliOptions): Promise<void> {
     console.log(
       "\n================================================================================",
     );
-    console.log(
-      "            GMAIL ASSISTANT — INBOX CLEANUP & TRIAGE RUNNER                     ",
-    );
-    console.log(
-      "================================================================================",
-    );
+    console.log("            GMAIL ASSISTANT — INBOX CLEANUP & TRIAGE RUNNER                     ");
+    console.log("================================================================================");
     console.log(`Account:     ${accountDisplay}`);
     console.log(`SQLite DB:   ${dbPath}`);
     console.log(`Run ID:      ${runId}`);
@@ -375,9 +375,7 @@ async function run(opts: CliOptions): Promise<void> {
         `[Checkpoint] Resuming from pageToken: "${existingCp.nextPageToken || existingCp.pageToken}" (previously processed: ${existingCp.totalProcessed})`,
       );
     } else if (!existingCp && opts.resume) {
-      console.log(
-        "[Checkpoint] No prior checkpoint found for this query; starting from page 1.",
-      );
+      console.log("[Checkpoint] No prior checkpoint found for this query; starting from page 1.");
     }
 
     if (effectiveRpm) {
@@ -459,15 +457,9 @@ async function run(opts: CliOptions): Promise<void> {
     return;
   }
 
-  console.log(
-    "\n================================================================================",
-  );
-  console.log(
-    "                           CLEANUP RUN REPORT                                   ",
-  );
-  console.log(
-    "================================================================================",
-  );
+  console.log("\n================================================================================");
+  console.log("                           CLEANUP RUN REPORT                                   ");
+  console.log("================================================================================");
   console.log(`Success:           ${report.ok ? "YES" : "NO"}`);
   console.log(`Run ID:            ${report.runId}`);
   if (report.error) {
@@ -487,7 +479,9 @@ async function run(opts: CliOptions): Promise<void> {
     `Next Checkpoint:   ${report.nextPageToken ? report.nextPageToken : "(Mailbox scan complete / no more pages)"}`,
   );
   if (!opts.dryRun && report.totalProcessed > 0) {
-    console.log(`Rollback Command:  npm run rollback -- --run=${report.runId} --tenant=${opts.tenantId}`);
+    console.log(
+      `Rollback Command:  npm run rollback -- --run=${report.runId} --tenant=${opts.tenantId}`,
+    );
   }
 
   console.log("\n--- Category Breakdown ---");
@@ -504,9 +498,7 @@ async function run(opts: CliOptions): Promise<void> {
   console.log(`  - Action Required:   ${report.summary.actionRequiredCount}`);
   console.log(`  - High Importance:   ${report.summary.importantCount}`);
   console.log(`  - Needs Review:      ${report.summary.reviewCount}`);
-  console.log(
-    `  - Archive Candidates: ${report.summary.archiveCandidateCount}`,
-  );
+  console.log(`  - Archive Candidates: ${report.summary.archiveCandidateCount}`);
 
   if (report.records.length > 0) {
     console.log("\n--- Sample Processed Records ---");
@@ -524,7 +516,9 @@ async function run(opts: CliOptions): Promise<void> {
       );
       console.log(
         `    Proposed Labels: ${rec.policy.labelsToApply.join(", ") || "(none)"}${
-          rec.appliedLabelIds && rec.appliedLabelIds.length > 0 ? ` (Applied IDs: ${rec.appliedLabelIds.join(", ")})` : ""
+          rec.appliedLabelIds && rec.appliedLabelIds.length > 0
+            ? ` (Applied IDs: ${rec.appliedLabelIds.join(", ")})`
+            : ""
         }`,
       );
       if (rec.policy.reasons && rec.policy.reasons.length > 0) {
@@ -538,30 +532,20 @@ async function run(opts: CliOptions): Promise<void> {
     }
   }
 
-  console.log(
-    "\n================================================================================",
-  );
+  console.log("\n================================================================================");
   if (report.dryRun) {
-    console.log(
-      "💡 This was a DRY-RUN. No changes were made to your Gmail inbox.",
-    );
+    console.log("💡 This was a DRY-RUN. No changes were made to your Gmail inbox.");
     console.log("   To apply labels, re-run with: --apply");
   } else {
-    console.log(
-      "✅ Changes applied to Gmail mailbox according to Phase 6 policy.",
-    );
+    console.log("✅ Changes applied to Gmail mailbox according to Phase 6 policy.");
   }
   if (report.nextPageToken) {
-    console.log(
-      "💡 To continue processing the next batch, simply run the script again:",
-    );
+    console.log("💡 To continue processing the next batch, simply run the script again:");
     console.log(
       `   npx tsx scripts/cleanup-inbox.ts --account=${tenantId} ${opts.dryRun ? "--dry-run" : "--apply"}`,
     );
   }
-  console.log(
-    "================================================================================\n",
-  );
+  console.log("================================================================================\n");
 }
 
 async function main(): Promise<void> {

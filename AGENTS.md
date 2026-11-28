@@ -28,4 +28,5 @@ Instead of ingesting large documentation files upfront, load the specific task s
 - Hermetic unit tests: `npm test`
 - Build dist output: `npm run build`
 - Capability doc truth check: `npm run docs:check`
+- Lint / format: `npm run lint`, `npm run format:check`
 - Live gateway smoke test: `npm run smoke`

@@ -6,11 +6,7 @@
  */
 import { z } from "zod";
 import type { ToolDef } from "../../core/types.js";
-import type {
-  GmailClient,
-  GmailListMessagesResponse,
-  GmailMessageDetail,
-} from "./gmail-client.js";
+import type { GmailClient, GmailListMessagesResponse, GmailMessageDetail } from "./gmail-client.js";
 
 // ============================================================================
 // 1. list_emails
@@ -80,15 +76,14 @@ export const createGmailListEmailsTool = createListEmailsTool;
 // ============================================================================
 
 export const GetEmailArgsSchema = z.object({
-  id: z
-    .string()
-    .min(1)
-    .describe("The unique ID of the Gmail email message to retrieve"),
+  id: z.string().min(1).describe("The unique ID of the Gmail email message to retrieve"),
   format: z
     .enum(["full", "metadata", "minimal"])
     .optional()
     .default("full")
-    .describe("Format of the message representation: 'full' (parsed headers and body text), 'metadata' (headers only), or 'minimal'"),
+    .describe(
+      "Format of the message representation: 'full' (parsed headers and body text), 'metadata' (headers only), or 'minimal'",
+    ),
 });
 
 export type GetEmailArgs = z.infer<typeof GetEmailArgsSchema>;
@@ -104,11 +99,7 @@ export function createGetEmailTool(client: GmailClient): ToolDef<GetEmailArgs> {
     schema: GetEmailArgsSchema,
     mutating: false,
     handler: async (args, ctx): Promise<GetEmailResult> => {
-      return client.getMessage(
-        args.id,
-        { format: args.format },
-        ctx.signal,
-      );
+      return client.getMessage(args.id, { format: args.format }, ctx.signal);
     },
   };
 }

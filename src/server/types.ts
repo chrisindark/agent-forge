@@ -3,8 +3,6 @@
  */
 import type { AppConfig } from "../core/config.js";
 import type { CleanupRunReport } from "../agents/gmail-assistant/cleanup-runner.js";
-import type { RunRecord, RunTracerStats } from "../core/tracing/types.js";
-import type { TriageRecord, TriageStats } from "../agents/gmail-assistant/storage/types.js";
 import type { GmailAccountSummary } from "../tools/gmail/account-store.js";
 
 export interface StudioServerOptions {

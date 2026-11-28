@@ -105,12 +105,7 @@ describe("runAgent", () => {
 
     // Second request must contain the assistant message WITH tool_calls and the tool result.
     const second = llm.requests[1]!;
-    expect(second.messages.map((m) => m.role)).toEqual([
-      "system",
-      "user",
-      "assistant",
-      "tool",
-    ]);
+    expect(second.messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "tool"]);
     const assistant = second.messages[2]!;
     expect(assistant.tool_calls?.[0]?.function.name).toBe("echo");
     const toolMsg = second.messages[3]!;
@@ -164,8 +159,28 @@ describe("runAgent", () => {
 
   it("stops when the token budget is exhausted", async () => {
     const llm = new FakeLlm([
-      resp({ message: { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "echo", arguments: '{"text":"x"}' } }] }, finishReason: "tool_calls", usage: usage(60) }),
-      resp({ message: { role: "assistant", content: null, tool_calls: [{ id: "c2", type: "function", function: { name: "echo", arguments: '{"text":"y"}' } }] }, finishReason: "tool_calls", usage: usage(60) }),
+      resp({
+        message: {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            { id: "c1", type: "function", function: { name: "echo", arguments: '{"text":"x"}' } },
+          ],
+        },
+        finishReason: "tool_calls",
+        usage: usage(60),
+      }),
+      resp({
+        message: {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            { id: "c2", type: "function", function: { name: "echo", arguments: '{"text":"y"}' } },
+          ],
+        },
+        finishReason: "tool_calls",
+        usage: usage(60),
+      }),
     ]);
     const result = await runAgent("spend", baseOpts(llm, { budgetTokens: 100 }));
 
@@ -195,7 +210,13 @@ describe("runAgent", () => {
       },
     };
     const { registry, executor } = echoRegistry();
-    const result = await runAgent("x", { llm: failing, registry, executor, systemPrompt: "s", model: "m" });
+    const result = await runAgent("x", {
+      llm: failing,
+      registry,
+      executor,
+      systemPrompt: "s",
+      model: "m",
+    });
     expect(result.ok).toBe(false);
     expect(result.terminationReason).toBe("error");
     expect(result.error).toBe("gateway exploded");
@@ -248,9 +269,7 @@ describe("runAgent", () => {
 
     it("halts immediately with mutation_budget_exceeded when failFastOnMutationViolation is enabled", async () => {
       const { registry, executor } = mutatingRegistry();
-      const llm = new FakeLlm([
-        toolCallResp("modify_state", { value: "test" }),
-      ]);
+      const llm = new FakeLlm([toolCallResp("modify_state", { value: "test" })]);
 
       const result = await runAgent("modify", {
         llm,
@@ -269,9 +288,7 @@ describe("runAgent", () => {
 
     it("halts immediately with approval_rejected when approvalHandler returns false and failFast is enabled", async () => {
       const { registry, executor } = mutatingRegistry();
-      const llm = new FakeLlm([
-        toolCallResp("modify_state", { value: "unsafe" }),
-      ]);
+      const llm = new FakeLlm([toolCallResp("modify_state", { value: "unsafe" })]);
 
       const result = await runAgent("modify", {
         llm,

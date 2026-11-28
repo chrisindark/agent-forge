@@ -3,29 +3,20 @@ import {
   TRAJECTORY_FIXTURES,
   runTrajectoryFixture,
   runTrajectorySuite,
-  assertTrajectory,
-  ReplayLlm,
-  createHermeticTestEnvironment,
 } from "../src/evals/index.js";
 import type { TrajectoryFixture } from "../src/evals/index.js";
 
 describe("Milestone 4 — Trajectory Assertions & Replay Runner", () => {
   describe("Pre-recorded Trajectory Fixtures", () => {
     it("successfully runs and asserts echo-ops-health-and-slowest-trace", async () => {
-      const fixture = TRAJECTORY_FIXTURES.find(
-        (f) => f.id === "echo-ops-health-and-slowest-trace",
-      );
+      const fixture = TRAJECTORY_FIXTURES.find((f) => f.id === "echo-ops-health-and-slowest-trace");
       expect(fixture).toBeDefined();
 
       const result = await runTrajectoryFixture(fixture!);
       expect(result.passed).toBe(true);
       expect(result.failures).toEqual([]);
       expect(result.toolsMatched).toBe(true);
-      expect(result.actualTools).toEqual([
-        "gateway_health",
-        "list_traces",
-        "get_trace_by_hash",
-      ]);
+      expect(result.actualTools).toEqual(["gateway_health", "list_traces", "get_trace_by_hash"]);
       expect(result.stepsWithinBounds).toBe(true);
       expect(result.actualSteps).toBe(4);
       expect(result.terminationReasonMatched).toBe(true);
@@ -35,9 +26,7 @@ describe("Milestone 4 — Trajectory Assertions & Replay Runner", () => {
     });
 
     it("successfully runs and asserts echo-ops-cache-latency-analytics", async () => {
-      const fixture = TRAJECTORY_FIXTURES.find(
-        (f) => f.id === "echo-ops-cache-latency-analytics",
-      );
+      const fixture = TRAJECTORY_FIXTURES.find((f) => f.id === "echo-ops-cache-latency-analytics");
       expect(fixture).toBeDefined();
 
       const result = await runTrajectoryFixture(fixture!);
@@ -52,9 +41,7 @@ describe("Milestone 4 — Trajectory Assertions & Replay Runner", () => {
     });
 
     it("successfully runs and asserts gmail-search-and-inspect", async () => {
-      const fixture = TRAJECTORY_FIXTURES.find(
-        (f) => f.id === "gmail-search-and-inspect",
-      );
+      const fixture = TRAJECTORY_FIXTURES.find((f) => f.id === "gmail-search-and-inspect");
       expect(fixture).toBeDefined();
 
       const result = await runTrajectoryFixture(fixture!);
@@ -69,9 +56,7 @@ describe("Milestone 4 — Trajectory Assertions & Replay Runner", () => {
     });
 
     it("successfully runs and asserts echo-ops-self-correction-recovery", async () => {
-      const fixture = TRAJECTORY_FIXTURES.find(
-        (f) => f.id === "echo-ops-self-correction-recovery",
-      );
+      const fixture = TRAJECTORY_FIXTURES.find((f) => f.id === "echo-ops-self-correction-recovery");
       expect(fixture).toBeDefined();
 
       const result = await runTrajectoryFixture(fixture!);
@@ -336,7 +321,9 @@ describe("Milestone 4 — Trajectory Assertions & Replay Runner", () => {
       expect(result.contentMatched).toBe(false);
       expect(
         result.failures.some((f) =>
-          f.includes('Final content does not contain expected substring "CRITICAL_FAILURE_DETECTED"'),
+          f.includes(
+            'Final content does not contain expected substring "CRITICAL_FAILURE_DETECTED"',
+          ),
         ),
       ).toBe(true);
     });

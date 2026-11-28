@@ -37,12 +37,11 @@ import "dotenv/config";
 import { resolve } from "node:path";
 import { loadConfig } from "../src/core/config.js";
 import { createGmailAssistantAgent } from "../src/agents/gmail-assistant/agent.js";
-import { SqliteTriageStore, createStoreEventSink } from "../src/agents/gmail-assistant/storage/sqlite-store.js";
+import { SqliteTriageStore } from "../src/agents/gmail-assistant/storage/sqlite-store.js";
 import {
   GmailAccountStore,
   resolveAndVerifyGmailAccount,
 } from "../src/tools/gmail/account-store.js";
-import { EventPublisher, stderrNdjsonSink, type AgentEventSink } from "../src/core/tracing/events.js";
 import { DaemonRunner, type DaemonStatus } from "../src/agents/gmail-assistant/daemon.js";
 
 type EventsSink = "sqlite" | "stderr";
@@ -124,9 +123,14 @@ function parseArgs(args: string[]): CliOptions {
         options.events = [];
       } else {
         const sinks: EventsSink[] = [];
-        for (const token of val.split(",").map((t) => t.trim()).filter(Boolean)) {
+        for (const token of val
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean)) {
           if (token !== "sqlite" && token !== "stderr") {
-            throw new Error(`Unsupported --events value "${token}". Supported: sqlite, stderr, off.`);
+            throw new Error(
+              `Unsupported --events value "${token}". Supported: sqlite, stderr, off.`,
+            );
           }
           if (!sinks.includes(token)) sinks.push(token);
         }
@@ -198,30 +202,26 @@ async function main(): Promise<void> {
 
   const store = new SqliteTriageStore({ dataDir });
 
-  // Configure event sinks
-  const sinks: AgentEventSink[] = [];
-  if (opts.events.includes("sqlite")) {
-    sinks.push(createStoreEventSink(store));
-  }
-  if (opts.events.includes("stderr")) {
-    sinks.push(stderrNdjsonSink());
-  }
-  const publisher = sinks.length > 0 ? new EventPublisher({ sinks }) : undefined;
-
   const agent = createGmailAssistantAgent({ config, gmailClient: client });
-  const accountDisplay = creds.emailAddress
-    ? `${creds.emailAddress} (id: ${tenantId})`
-    : tenantId;
+  const accountDisplay = creds.emailAddress ? `${creds.emailAddress} (id: ${tenantId})` : tenantId;
 
   console.log("==================================================================");
   console.log(" Agent Forge — Gmail Assistant Daemon (Phase 8B)");
   console.log("==================================================================");
   console.log(`  Account:        ${accountDisplay}`);
   console.log(`  Mode:           ${opts.dryRun ? "DRY-RUN (Preview)" : "LIVE APPLY (Mutating)"}`);
-  console.log(`  Cycle Mode:     ${opts.once ? "Single Cycle (--once)" : `Continuous Polling (every ${opts.intervalSec}s)`}`);
-  console.log(`  Batch / Limit:  ${opts.batchSize} per page / max ${opts.maxTotalMessages} emails per cycle`);
-  console.log(`  Archiving:      ${opts.archive ? "ENABLED (remove INBOX for safe candidates)" : "DISABLED"}`);
-  console.log(`  Mark Read:      ${opts.markRead ? "ENABLED (remove UNREAD for safe non-actionables)" : "DISABLED"}`);
+  console.log(
+    `  Cycle Mode:     ${opts.once ? "Single Cycle (--once)" : `Continuous Polling (every ${opts.intervalSec}s)`}`,
+  );
+  console.log(
+    `  Batch / Limit:  ${opts.batchSize} per page / max ${opts.maxTotalMessages} emails per cycle`,
+  );
+  console.log(
+    `  Archiving:      ${opts.archive ? "ENABLED (remove INBOX for safe candidates)" : "DISABLED"}`,
+  );
+  console.log(
+    `  Mark Read:      ${opts.markRead ? "ENABLED (remove UNREAD for safe non-actionables)" : "DISABLED"}`,
+  );
   console.log(`  Query:          "${opts.query}"`);
   console.log(`  PID:            ${process.pid}`);
   console.log("==================================================================\n");
@@ -246,8 +246,8 @@ async function main(): Promise<void> {
       const statusStr = report.ok ? "✓ OK" : "✗ FAILED";
       console.log(
         `[daemon] Cycle #${iteration} complete (${statusStr}) in ${(report.durationMs / 1000).toFixed(1)}s: ` +
-        `scanned=${report.totalScanned}, processed=${report.totalProcessed}, skipped=${report.totalSkipped}, ` +
-        `tokens=${report.usage.total_tokens.toLocaleString()}`
+          `scanned=${report.totalScanned}, processed=${report.totalProcessed}, skipped=${report.totalSkipped}, ` +
+          `tokens=${report.usage.total_tokens.toLocaleString()}`,
       );
     },
     onError: (err, iteration) => {
@@ -276,8 +276,8 @@ async function main(): Promise<void> {
 
   try {
     await daemon.start(opts.once);
-  } catch (err: any) {
-    console.error("[daemon] Fatal daemon error:", err.message);
+  } catch (err) {
+    console.error("[daemon] Fatal daemon error:", err instanceof Error ? err.message : String(err));
     await daemon.stop();
     process.exit(1);
   }

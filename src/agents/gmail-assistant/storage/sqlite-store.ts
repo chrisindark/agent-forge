@@ -336,9 +336,7 @@ export class SqliteTriageStore implements TriageStore {
       "SELECT COALESCE(MAX(rowid), 0) AS max_rid FROM run_events WHERE tenant_id = ?",
     );
 
-    const stmtPruneEvents = db.prepare(
-      "DELETE FROM run_events WHERE tenant_id = ? AND ts < ?",
-    );
+    const stmtPruneEvents = db.prepare("DELETE FROM run_events WHERE tenant_id = ? AND ts < ?");
 
     const stmtListOrphanRuns = db.prepare(
       "SELECT * FROM triage_runs WHERE tenant_id = ? AND status = 'running' AND started_at < ? ORDER BY started_at ASC",
@@ -353,29 +351,23 @@ export class SqliteTriageStore implements TriageStore {
       WHERE tenant_id = ? AND run_id = ? AND status = 'running'
     `);
 
-    const reapOrphansTransaction = db.transaction(
-      (tenantId: string, olderThanIso: string) => {
-        const rows = stmtListOrphanRuns.all(tenantId, olderThanIso) as Record<
-          string,
-          unknown
-        >[];
-        const nowIso = new Date().toISOString();
-        const reaped: Record<string, unknown>[] = [];
-        for (const row of rows) {
-          stmtReapOrphanRun.run(
-            "Orphaned: run never recorded a completion before the reaping cutoff",
-            nowIso,
-            tenantId,
-            String(row.run_id),
-          );
-          const updated = stmtGetRun.get(tenantId, String(row.run_id)) as
-            | Record<string, unknown>
-            | undefined;
-          if (updated) reaped.push(updated);
-        }
-        return reaped;
-      },
-    );
+    const reapOrphansTransaction = db.transaction((tenantId: string, olderThanIso: string) => {
+      const rows = stmtListOrphanRuns.all(tenantId, olderThanIso) as Record<string, unknown>[];
+      const nowIso = new Date().toISOString();
+      const reaped: Record<string, unknown>[] = [];
+      for (const row of rows) {
+        stmtReapOrphanRun.run(
+          "Orphaned: run never recorded a completion before the reaping cutoff",
+          nowIso,
+          tenantId,
+          String(row.run_id),
+        );
+        const updated = stmtGetRun.get(tenantId, String(row.run_id)) as
+          Record<string, unknown> | undefined;
+        if (updated) reaped.push(updated);
+      }
+      return reaped;
+    });
 
     const insertMany = db.transaction((records: TriageRecord[]) => {
       for (const r of records) {
@@ -460,9 +452,7 @@ export class SqliteTriageStore implements TriageStore {
 
   filterUnprocessed(tenantId: string, messageIds: string[]): string[] {
     const conn = this.getConn(tenantId);
-    return messageIds.filter(
-      (id) => conn.stmtIsProcessed.get(tenantId, id) === undefined,
-    );
+    return messageIds.filter((id) => conn.stmtIsProcessed.get(tenantId, id) === undefined);
   }
 
   recordBatch(records: TriageRecord[]): void {
@@ -495,9 +485,7 @@ export class SqliteTriageStore implements TriageStore {
       importance: String(row.importance),
       urgency: String(row.urgency),
       actionRequired: Boolean(row.action_required),
-      suggestedAction: row.suggested_action
-        ? String(row.suggested_action)
-        : undefined,
+      suggestedAction: row.suggested_action ? String(row.suggested_action) : undefined,
       confidence: Number(row.confidence),
       labelsApplied: JSON.parse(String(row.labels_applied || "[]")),
       labelsRemoved: row.labels_removed ? JSON.parse(String(row.labels_removed)) : [],
@@ -523,9 +511,10 @@ export class SqliteTriageStore implements TriageStore {
       error: row.error ? String(row.error) : undefined,
       startedAt: String(row.started_at),
       finishedAt: row.finished_at ? String(row.finished_at) : undefined,
-      durationMs: row.duration_ms !== null && row.duration_ms !== undefined
-        ? Number(row.duration_ms)
-        : undefined,
+      durationMs:
+        row.duration_ms !== null && row.duration_ms !== undefined
+          ? Number(row.duration_ms)
+          : undefined,
       parentRunId: row.parent_run_id ? String(row.parent_run_id) : undefined,
       steps: row.steps !== null && row.steps !== undefined ? Number(row.steps) : undefined,
       totalTokens:
@@ -542,16 +531,12 @@ export class SqliteTriageStore implements TriageStore {
 
   getRecord(tenantId: string, messageId: string): TriageRecord | undefined {
     const conn = this.getConn(tenantId);
-    const row = conn.stmtGetRecord.get(tenantId, messageId) as
-      Record<string, unknown> | undefined;
+    const row = conn.stmtGetRecord.get(tenantId, messageId) as Record<string, unknown> | undefined;
     if (!row) return undefined;
     return this.mapRowToRecord(row);
   }
 
-  listRecords(
-    tenantId: string,
-    options?: ListRecordsOptions,
-  ): TriageRecord[] {
+  listRecords(tenantId: string, options?: ListRecordsOptions): TriageRecord[] {
     const conn = this.getConn(tenantId);
     let sql = "SELECT * FROM processed_messages WHERE tenant_id = ?";
     const params: unknown[] = [tenantId];
@@ -585,10 +570,7 @@ export class SqliteTriageStore implements TriageStore {
     return rows.map((row) => this.mapRowToRecord(row));
   }
 
-  countRecords(
-    tenantId: string,
-    options?: ListRecordsOptions,
-  ): number {
+  countRecords(tenantId: string, options?: ListRecordsOptions): number {
     const conn = this.getConn(tenantId);
     let sql = "SELECT COUNT(*) as cnt FROM processed_messages WHERE tenant_id = ?";
     const params: unknown[] = [tenantId];
@@ -668,11 +650,7 @@ export class SqliteTriageStore implements TriageStore {
     conn.stmtUpdateRecordStatus.run(status, error ?? null, tenantId, messageId);
   }
 
-  applyRecordAction(
-    tenantId: string,
-    messageId: string,
-    labelsRemoved: string[],
-  ): void {
+  applyRecordAction(tenantId: string, messageId: string, labelsRemoved: string[]): void {
     const conn = this.getConn(tenantId);
     conn.db
       .prepare(
@@ -687,11 +665,7 @@ export class SqliteTriageStore implements TriageStore {
     conn.appendEventsMany(events);
   }
 
-  listEvents(
-    tenantId: string,
-    runId: string,
-    options?: ListEventsOptions,
-  ): AgentEvent[] {
+  listEvents(tenantId: string, runId: string, options?: ListEventsOptions): AgentEvent[] {
     const conn = this.getConn(tenantId);
     const limit = options?.limit ?? 1000;
     const rows = (
@@ -705,9 +679,7 @@ export class SqliteTriageStore implements TriageStore {
   /** Highest event rowid for a tenant (SSE tail cursor start position). */
   maxEventRowid(tenantId: string): number {
     const conn = this.getConn(tenantId);
-    const row = conn.stmtMaxEventRowid.get(tenantId) as
-      | Record<string, unknown>
-      | undefined;
+    const row = conn.stmtMaxEventRowid.get(tenantId) as Record<string, unknown> | undefined;
     return row ? Number(row.max_rid) : 0;
   }
 
@@ -758,10 +730,7 @@ export class SqliteTriageStore implements TriageStore {
    */
   listOrphanRuns(tenantId: string, olderThanIso: string): TriageRunRecord[] {
     const conn = this.getConn(tenantId);
-    const rows = conn.stmtListOrphanRuns.all(tenantId, olderThanIso) as Record<
-      string,
-      unknown
-    >[];
+    const rows = conn.stmtListOrphanRuns.all(tenantId, olderThanIso) as Record<string, unknown>[];
     return rows.map((r) => this.mapRowToRun(r));
   }
 
@@ -779,9 +748,7 @@ export class SqliteTriageStore implements TriageStore {
 
   getStats(tenantId: string): TriageStats {
     const conn = this.getConn(tenantId);
-    const rows = conn.stmtGetStats.all(tenantId) as Array<
-      Record<string, unknown>
-    >;
+    const rows = conn.stmtGetStats.all(tenantId) as Array<Record<string, unknown>>;
 
     const stats: TriageStats = {
       tenantId,
@@ -828,21 +795,16 @@ export class SqliteTriageStore implements TriageStore {
 
   getCheckpoint(tenantId: string, query: string): CheckpointRecord | undefined {
     const conn = this.getConn(tenantId);
-    const row = conn.stmtGetCheckpoint.get(tenantId, query) as
-      Record<string, unknown> | undefined;
+    const row = conn.stmtGetCheckpoint.get(tenantId, query) as Record<string, unknown> | undefined;
     if (!row) return undefined;
 
     return {
       tenantId: String(row.tenant_id),
       query: String(row.query),
       pageToken: row.page_token ? String(row.page_token) : undefined,
-      nextPageToken: row.next_page_token
-        ? String(row.next_page_token)
-        : undefined,
+      nextPageToken: row.next_page_token ? String(row.next_page_token) : undefined,
       totalProcessed: Number(row.total_processed),
-      lastMessageDate: row.last_message_date
-        ? String(row.last_message_date)
-        : undefined,
+      lastMessageDate: row.last_message_date ? String(row.last_message_date) : undefined,
       updatedAt: String(row.updated_at),
     };
   }

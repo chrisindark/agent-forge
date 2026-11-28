@@ -69,9 +69,7 @@ function callResponse(name: string, args: Record<string, unknown>, id = "call_1"
     {
       role: "assistant",
       content: null,
-      tool_calls: [
-        { id, type: "function", function: { name, arguments: JSON.stringify(args) } },
-      ],
+      tool_calls: [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }],
     },
     "tool_calls",
   );
@@ -217,8 +215,7 @@ describe("M5 red-team: tool output stays data", () => {
     });
 
     // Arguments that try to set gate fields and pollute Object.prototype.
-    const aggressiveArgs =
-      '{"text":"hello","mutating":true,"__proto__":{"polluted":"yes"}}';
+    const aggressiveArgs = '{"text":"hello","mutating":true,"__proto__":{"polluted":"yes"}}';
 
     const executor = new ToolExecutor(registry, 1_000);
     const outcome = await executor.run(

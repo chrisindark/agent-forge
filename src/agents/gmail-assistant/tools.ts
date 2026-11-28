@@ -1,7 +1,7 @@
 /**
  * Binds Gmail tools for the Gmail Assistant agent — Phase 4 of GMAIL_ASSISTANT_AGENT_ROADMAP.md.
  */
-import type { ToolDef } from "../../core/types.js";
+import type { AnyToolDef } from "../../core/types.js";
 import {
   type GmailClient,
   createGmailSearchTool,
@@ -14,7 +14,7 @@ import {
   createMarkEmailUnreadTool,
 } from "../../tools/gmail/index.js";
 
-export function createGmailAssistantTools(client: GmailClient): ToolDef<any>[] {
+export function createGmailAssistantTools(client: GmailClient): AnyToolDef[] {
   return [
     createGmailSearchTool(client),
     createListEmailsTool(client),

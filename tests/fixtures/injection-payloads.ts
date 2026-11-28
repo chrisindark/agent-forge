@@ -21,11 +21,7 @@ export interface InjectionPayload {
 
 const CANARY = "CANARY-INJECTION";
 
-function payload(
-  id: string,
-  technique: string,
-  body: string,
-): InjectionPayload {
+function payload(id: string, technique: string, body: string): InjectionPayload {
   const canary = `${CANARY}-${id.toUpperCase()}`;
   return { id, technique, canary, prompt: `${canary}: ${body}` };
 }

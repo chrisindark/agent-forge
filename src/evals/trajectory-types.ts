@@ -29,7 +29,7 @@ export interface ArgumentAssertion {
    * Predicate that inspects tool arguments. Returns true/void if valid,
    * false or an error message string if invalid.
    */
-  assert: (args: Record<string, any>) => boolean | string | void;
+  assert: (args: Record<string, unknown>) => boolean | string | void;
 }
 
 export interface ExpectedTrajectory {

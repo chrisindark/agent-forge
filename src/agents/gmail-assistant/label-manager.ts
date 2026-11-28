@@ -106,9 +106,7 @@ export class LabelManager {
       let id = this.cache.get(name.toLowerCase());
       if (
         !id &&
-        ["INBOX", "UNREAD", "STARRED", "IMPORTANT", "SPAM", "TRASH"].includes(
-          name.toUpperCase(),
-        )
+        ["INBOX", "UNREAD", "STARRED", "IMPORTANT", "SPAM", "TRASH"].includes(name.toUpperCase())
       ) {
         id = name.toUpperCase();
       } else if (!id && autoCreate) {

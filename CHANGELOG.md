@@ -50,6 +50,11 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 - **Operations & tooling** — continuous `DaemonRunner` with lockfile and
   exponential backoff (`npm run daemon`), gitleaks/coverage/doc-capability CI
   gates, `npm run docs:check`, and agent skills under `.agents/skills/`.
+- **Lint & format** — flat ESLint config (`eslint.config.js`) over every
+  TypeScript file with Prettier (`eslint-config-prettier`) driving style from
+  `.prettierrc.json` / `.prettierignore`; `npm run lint`, `lint:fix`, `format`,
+  and `format:check`, with `lint` + `format:check` enforced in the CI
+  `checks` job.
 - **Packaging** — `package.json` now publishes deliberately: `files` allow-lists
   `dist/` and the top-level docs, an `exports` map (`.` plus `./package.json`)
   matches `main`/`types`, and `repository`/`homepage`/`bugs` point at the GitHub

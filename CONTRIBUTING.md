@@ -7,7 +7,7 @@ documentation-first structure — keep code and docs moving together.
 
 ```bash
 npm install
-npm test     # 223 hermetic tests; no gateway needed
+npm test     # 258 hermetic tests; no gateway needed
 ```
 
 ## Before you open a PR
@@ -19,7 +19,11 @@ npm run typecheck   # tsc, noEmit, strict + noUncheckedIndexedAccess + more
 npm test            # vitest, hermetic only
 npm run build       # dist/ ESM + declarations must keep compiling
 npm run docs:check  # README capabilities still match tests + exports
+npm run lint        # ESLint over src, tests, scripts, configs
+npm run format:check # Prettier agrees with .prettierrc.json
 ```
+
+Run `npm run format` (or `npm run lint:fix`) to apply both automatically.
 
 **Docs updated together with behavior:**
 

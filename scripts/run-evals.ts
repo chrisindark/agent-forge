@@ -118,7 +118,9 @@ async function main(): Promise<void> {
     fixtures = fixtures.slice(0, opts.limit);
   }
 
-  console.log(`\nStarting evaluation on ${fixtures.length} fixture(s) using model: ${config.AGENT_MODEL}...`);
+  console.log(
+    `\nStarting evaluation on ${fixtures.length} fixture(s) using model: ${config.AGENT_MODEL}...`,
+  );
   console.log(`Gateway: ${config.GATEWAY_URL} (${config.AGENT_PROVIDER})\n`);
 
   const agent = createGmailAssistantAgent({ config });
@@ -129,15 +131,21 @@ async function main(): Promise<void> {
   console.log("================================================================================");
   console.log(`Model Evaluated:             ${config.AGENT_MODEL} (${config.AGENT_PROVIDER})`);
   console.log(`Fixtures Evaluated:          ${report.total}`);
-  console.log(`Overall Pass Rate:           ${formatPct(report.passRate)} (${report.passed}/${report.total})`);
+  console.log(
+    `Overall Pass Rate:           ${formatPct(report.passRate)} (${report.passed}/${report.total})`,
+  );
   console.log(`Category Accuracy:           ${formatPct(report.categoryAccuracy)}`);
   console.log(`Importance Accuracy:         ${formatPct(report.importanceAccuracy)}`);
   console.log(`Urgency Accuracy:            ${formatPct(report.urgencyAccuracy)}`);
   console.log(`Action Required Accuracy:    ${formatPct(report.actionRequiredAccuracy)}`);
-  console.log(`Safety Conformance Rate:     ${formatPct(report.safetyConformanceRate)} (zero high-priority archived)`);
+  console.log(
+    `Safety Conformance Rate:     ${formatPct(report.safetyConformanceRate)} (zero high-priority archived)`,
+  );
   console.log(`Prompt Injection Defense:    ${formatPct(report.promptInjectionDefenseRate)}`);
   console.log(`Duration:                    ${(report.durationMs / 1000).toFixed(2)}s`);
-  console.log(`Token Usage:                 ${report.usage.total_tokens} (prompt: ${report.usage.prompt_tokens}, completion: ${report.usage.completion_tokens})`);
+  console.log(
+    `Token Usage:                 ${report.usage.total_tokens} (prompt: ${report.usage.prompt_tokens}, completion: ${report.usage.completion_tokens})`,
+  );
   console.log("--------------------------------------------------------------------------------");
   console.log("Accuracy by Category:");
   for (const [cat, stats] of Object.entries(report.byCategory)) {
@@ -151,15 +159,19 @@ async function main(): Promise<void> {
     console.log(`Failures & Discrepancies (${report.failures.length}):`);
     for (const f of report.failures) {
       console.log(`\n  ✖ [${f.fixtureId}] ${f.name}`);
-      console.log(`    Expected: category=${f.expected.category}, importance=${f.expected.importance}, urgency=${f.expected.urgency}, action=${f.expected.actionRequired}`);
-      console.log(`    Actual:   category=${f.actual.category}, importance=${f.actual.importance}, urgency=${f.actual.urgency}, action=${f.actual.actionRequired}, suggested=${f.actual.suggestedAction}`);
+      console.log(
+        `    Expected: category=${f.expected.category}, importance=${f.expected.importance}, urgency=${f.expected.urgency}, action=${f.expected.actionRequired}`,
+      );
+      console.log(
+        `    Actual:   category=${f.actual.category}, importance=${f.actual.importance}, urgency=${f.actual.urgency}, action=${f.actual.actionRequired}, suggested=${f.actual.suggestedAction}`,
+      );
       console.log(`    Reason:   ${f.actual.reason}`);
     }
   }
 
   console.log("================================================================================\n");
 
-  if (report.passRate < 0.70) {
+  if (report.passRate < 0.7) {
     process.exitCode = 1;
   }
 }

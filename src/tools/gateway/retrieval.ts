@@ -7,7 +7,7 @@
  * centralized.
  */
 import { z } from "zod";
-import type { ToolDef } from "../../core/types.js";
+import type { ToolContext, ToolDef } from "../../core/types.js";
 import type { GatewayClient } from "../../core/gateway/gateway-client.js";
 
 /** Accept either a bare array or the common envelope shapes the gateway uses. */
@@ -31,7 +31,9 @@ const RecallDiagnosticsArgs = z.object({
   messages: z
     .array(MessageSchema)
     .min(1)
-    .describe("Full messages array to look up, in order. The last message is the query under test."),
+    .describe(
+      "Full messages array to look up, in order. The last message is the query under test.",
+    ),
 });
 
 export type RecallDiagnosticsArgs = z.infer<typeof RecallDiagnosticsArgs>;
@@ -44,9 +46,7 @@ export interface RecallDiagnosticsResult {
   response?: unknown;
 }
 
-export function createRecallDiagnosticsTool(
-  client: GatewayClient,
-): ToolDef<RecallDiagnosticsArgs> {
+export function createRecallDiagnosticsTool(client: GatewayClient): ToolDef<RecallDiagnosticsArgs> {
   return {
     name: "recall_diagnostics",
     description:
@@ -54,14 +54,19 @@ export function createRecallDiagnosticsTool(
       "model to exact-search and returns the recalled entries (exact/semantic match details). Use it to " +
       "explain why a prompt did or did not cache. Read-only.",
     schema: RecallDiagnosticsArgs,
-    handler: async (args: RecallDiagnosticsArgs, ctx: any): Promise<RecallDiagnosticsResult> => {
+    handler: async (
+      args: RecallDiagnosticsArgs,
+      ctx: ToolContext,
+    ): Promise<RecallDiagnosticsResult> => {
       const data = await client.post<unknown>(
         "/api/v1/chat/completions/exact-search",
         { model: args.model, messages: args.messages },
         ctx.signal,
       );
       const results = extractRows(data, ["results", "matches", "data", "items"]);
-      return results.length > 0 ? { results, count: results.length } : { results, count: 0, response: data };
+      return results.length > 0
+        ? { results, count: results.length }
+        : { results, count: 0, response: data };
     },
   };
 }
@@ -94,7 +99,7 @@ export function createRerankCheckTool(client: GatewayClient): ToolDef<RerankChec
       "(indices and scores) the gateway would use for retrieval. Use it to sanity-check retrieval " +
       "quality; it does not change any stored data. Read-only.",
     schema: RerankCheckArgs,
-    handler: async (args: RerankCheckArgs, ctx: any): Promise<RerankCheckResult> => {
+    handler: async (args: RerankCheckArgs, ctx: ToolContext): Promise<RerankCheckResult> => {
       const data = await client.post<unknown>(
         "/api/v1/verifier/predict/rerank",
         { query: args.query, candidates: args.candidates },

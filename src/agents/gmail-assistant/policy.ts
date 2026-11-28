@@ -138,7 +138,9 @@ export function evaluateInboxPolicy(
     case "personal":
     case "other":
     default:
-      reasons.push(`Category '${classification.category}' retained without additional category label.`);
+      reasons.push(
+        `Category '${classification.category}' retained without additional category label.`,
+      );
       break;
   }
 
@@ -163,9 +165,7 @@ export function evaluateInboxPolicy(
 
   const keepInInbox = archiveCandidate
     ? false
-    : isHighPriority ||
-      classification.suggestedAction === "keep" ||
-      !isSolelyLowImportance;
+    : isHighPriority || classification.suggestedAction === "keep" || !isSolelyLowImportance;
 
   const allowArchiving = options?.allowArchiving ?? false;
   const allowMarkAsRead = options?.allowMarkAsRead ?? false;
@@ -196,7 +196,9 @@ export function evaluateInboxPolicy(
 
     if (isSafeToMarkRead) {
       labelsToRemove.push("UNREAD");
-      reasons.push("Safe non-actionable email: UNREAD label marked for removal per read-status policy.");
+      reasons.push(
+        "Safe non-actionable email: UNREAD label marked for removal per read-status policy.",
+      );
     }
   }
 

@@ -55,12 +55,7 @@ export const EMAIL_URGENCY = ["urgent", "soon", "none"] as const;
 export type EmailUrgency = (typeof EMAIL_URGENCY)[number];
 export const EmailUrgencySchema = z.enum(EMAIL_URGENCY);
 
-export const SUGGESTED_ACTIONS = [
-  "keep",
-  "label",
-  "archive_candidate",
-  "review",
-] as const;
+export const SUGGESTED_ACTIONS = ["keep", "label", "archive_candidate", "review"] as const;
 
 export type SuggestedAction = (typeof SUGGESTED_ACTIONS)[number];
 export const SuggestedActionSchema = z.enum(SUGGESTED_ACTIONS);
@@ -70,27 +65,16 @@ export const EmailClassificationSchema = z.object({
   category: EmailCategorySchema.describe(
     "Primary category: work, personal, finance, receipts, newsletters, notifications, social, or other",
   ),
-  importance: EmailImportanceSchema.describe(
-    "Inherent priority: high, normal, or low",
-  ),
+  importance: EmailImportanceSchema.describe("Inherent priority: high, normal, or low"),
   urgency: EmailUrgencySchema.describe(
     "Action time sensitivity: urgent (immediate), soon (next 24-48h), or none",
   ),
-  actionRequired: z
-    .boolean()
-    .describe("Whether a follow-up or reply is required by the user"),
+  actionRequired: z.boolean().describe("Whether a follow-up or reply is required by the user"),
   suggestedAction: SuggestedActionSchema.describe(
     "Recommended triage action: keep, label, archive_candidate, or review",
   ),
-  confidence: z
-    .number()
-    .min(0)
-    .max(1)
-    .describe("Model confidence score between 0.0 and 1.0"),
-  reason: z
-    .string()
-    .min(1)
-    .describe("Short concise rationale for the classification and urgency"),
+  confidence: z.number().min(0).max(1).describe("Model confidence score between 0.0 and 1.0"),
+  reason: z.string().min(1).describe("Short concise rationale for the classification and urgency"),
 });
 
 export type EmailClassification = z.infer<typeof EmailClassificationSchema>;
@@ -223,9 +207,7 @@ export function parseEmailClassification(raw: unknown): EmailClassification {
  * Validates an array of classification objects against EmailClassificationBatchSchema.
  */
 export function parseEmailClassificationBatch(raw: unknown): EmailClassificationBatch {
-  const normalized = Array.isArray(raw)
-    ? raw.map((item) => normalizeClassificationRaw(item))
-    : raw;
+  const normalized = Array.isArray(raw) ? raw.map((item) => normalizeClassificationRaw(item)) : raw;
   return EmailClassificationBatchSchema.parse(normalized);
 }
 
@@ -284,7 +266,7 @@ function extractJsonObjects(str: string): unknown[] {
  */
 export function extractEmailClassifications(text: string): EmailClassificationBatch {
   // 1. Strip reasoning/thinking tokens (e.g. Qwen / DeepSeek <think>...</think>)
-  let cleanText = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const cleanText = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
 
   // 2. Try stripping markdown code fences (```json ... ``` or ``` ...)
   const fenceMatch = cleanText.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
@@ -317,6 +299,7 @@ export function extractEmailClassifications(text: string): EmailClassificationBa
     } else {
       throw new Error(
         `Failed to parse classification JSON from model output: ${err instanceof Error ? err.message : String(err)}`,
+        { cause: err },
       );
     }
   }
@@ -352,6 +335,8 @@ export function extractEmailClassifications(text: string): EmailClassificationBa
   }
 
   return EmailClassificationBatchSchema.parse(
-    Array.isArray(parsed) ? parsed.map(normalizeClassificationRaw) : [normalizeClassificationRaw(parsed)],
+    Array.isArray(parsed)
+      ? parsed.map(normalizeClassificationRaw)
+      : [normalizeClassificationRaw(parsed)],
   );
 }

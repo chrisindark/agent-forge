@@ -199,8 +199,8 @@ export async function* runClassificationWorkflowStepwise(
 
   // Sort details in descending order of received date (internalDate timestamp or date header)
   details.sort((a, b) => {
-    const timeA = a.internalDate ? Number(a.internalDate) : (a.date ? Date.parse(a.date) : 0);
-    const timeB = b.internalDate ? Number(b.internalDate) : (b.date ? Date.parse(b.date) : 0);
+    const timeA = a.internalDate ? Number(a.internalDate) : a.date ? Date.parse(a.date) : 0;
+    const timeB = b.internalDate ? Number(b.internalDate) : b.date ? Date.parse(b.date) : 0;
     return timeB - timeA;
   });
 
@@ -271,8 +271,7 @@ export async function* runClassificationWorkflowStepwise(
 
   for (let i = 0; i < details.length; i++) {
     const detail = details[i]!;
-    const classification =
-      classMap.get(detail.id) ??
+    const classification = classMap.get(detail.id) ??
       classRes.classifications[i] ?? {
         category: "other",
         importance: "normal",
@@ -322,15 +321,15 @@ export async function* runClassificationWorkflowStepwise(
 
       const existingIds = new Set(detail?.labelIds ?? []);
       const targetAddLabelIds = hasLabelsToApply
-        ? (await labelManager.resolveLabelIds(rec.policy.labelsToApply, true, runOpts?.signal)).filter(
-            (id) => !existingIds.has(id),
-          )
+        ? (
+            await labelManager.resolveLabelIds(rec.policy.labelsToApply, true, runOpts?.signal)
+          ).filter((id) => !existingIds.has(id))
         : [];
 
       const targetRemoveLabelIds = hasLabelsToRemove
-        ? (await labelManager.resolveLabelIds(rec.policy.labelsToRemove, false, runOpts?.signal)).filter(
-            (id) => existingIds.has(id) || id === "INBOX",
-          )
+        ? (
+            await labelManager.resolveLabelIds(rec.policy.labelsToRemove, false, runOpts?.signal)
+          ).filter((id) => existingIds.has(id) || id === "INBOX")
         : [];
 
       if (targetAddLabelIds.length > 0 || targetRemoveLabelIds.length > 0) {

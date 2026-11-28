@@ -79,7 +79,9 @@ if (opts.list) {
     const marker = acc.isActive ? "* (active)" : " ";
     const email = acc.emailAddress ?? "(email pending profile probe)";
     const status = acc.configured ? "connected" : "needs OAuth";
-    console.log(` ${marker} ${acc.id.padEnd(18)} | ${email.padEnd(32)} | ${status} [${acc.source}]`);
+    console.log(
+      ` ${marker} ${acc.id.padEnd(18)} | ${email.padEnd(32)} | ${status} [${acc.source}]`,
+    );
   }
   console.log("");
   process.exit(0);
@@ -139,10 +141,7 @@ const server = createServer(async (req, res) => {
     if (reqUrl.pathname === "/" && req.method === "GET") {
       res.writeHead(200, { "Content-Type": "text/plain" });
       res.end("Gmail OAuth Helper Ready");
-    } else if (
-      reqUrl.pathname === "/auth/google/callback" &&
-      req.method === "GET"
-    ) {
+    } else if (reqUrl.pathname === "/auth/google/callback" && req.method === "GET") {
       const code = reqUrl.searchParams.get("code");
       const error = reqUrl.searchParams.get("error");
 
@@ -202,8 +201,12 @@ const server = createServer(async (req, res) => {
       const targetId =
         opts.accountId ??
         (emailAddress
-          ? existing.find((a) => a.emailAddress?.toLowerCase() === emailAddress.toLowerCase())?.id ??
-            deriveAccountIdFromEmail(emailAddress, existing.map((a) => a.id))
+          ? (existing.find((a) => a.emailAddress?.toLowerCase() === emailAddress.toLowerCase())
+              ?.id ??
+            deriveAccountIdFromEmail(
+              emailAddress,
+              existing.map((a) => a.id),
+            ))
           : "personal");
 
       const saved = accountStore.upsertAccount(
@@ -224,7 +227,9 @@ const server = createServer(async (req, res) => {
         <p>You can close this window and return to your terminal.</p>
       `);
 
-      console.log(`✅ Connected Gmail account: ${saved.emailAddress ?? "(unknown)"} (id: "${saved.id}")`);
+      console.log(
+        `✅ Connected Gmail account: ${saved.emailAddress ?? "(unknown)"} (id: "${saved.id}")`,
+      );
       console.log(`💾 Saved credentials to ${accountStore.filePath}`);
 
       // Sync .env only for the primary "personal" account or if .env has no refresh token yet
@@ -236,13 +241,19 @@ const server = createServer(async (req, res) => {
       ) {
         let envContent = readFileSync(envPath, "utf8");
         if (envContent.includes("GMAIL_REFRESH_TOKEN=")) {
-          envContent = envContent.replace(/GMAIL_REFRESH_TOKEN=.*$/m, `GMAIL_REFRESH_TOKEN=${tokenData.refresh_token}`);
+          envContent = envContent.replace(
+            /GMAIL_REFRESH_TOKEN=.*$/m,
+            `GMAIL_REFRESH_TOKEN=${tokenData.refresh_token}`,
+          );
         } else {
           envContent += `\nGMAIL_REFRESH_TOKEN=${tokenData.refresh_token}`;
         }
         if (tokenData.access_token) {
           if (envContent.includes("GMAIL_ACCESS_TOKEN=")) {
-            envContent = envContent.replace(/GMAIL_ACCESS_TOKEN=.*$/m, `GMAIL_ACCESS_TOKEN=${tokenData.access_token}`);
+            envContent = envContent.replace(
+              /GMAIL_ACCESS_TOKEN=.*$/m,
+              `GMAIL_ACCESS_TOKEN=${tokenData.access_token}`,
+            );
           } else {
             envContent += `\nGMAIL_ACCESS_TOKEN=${tokenData.access_token}`;
           }

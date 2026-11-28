@@ -47,7 +47,11 @@ describe("M0 smoke (hermetic)", () => {
   });
 
   it("runs gateway_health through registry + executor", async () => {
-    const client = new GatewayClient({ baseUrl: "http://localhost:8000", apiKey: "k", fetchImpl: mockFetch() });
+    const client = new GatewayClient({
+      baseUrl: "http://localhost:8000",
+      apiKey: "k",
+      fetchImpl: mockFetch(),
+    });
     const registry = new ToolRegistry().register(createGatewayHealthTool(client));
     const outcome = await new ToolExecutor(registry).run(
       { id: "smoke-1", type: "function", function: { name: "gateway_health", arguments: "{}" } },

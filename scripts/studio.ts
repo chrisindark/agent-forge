@@ -30,7 +30,9 @@ async function main(): Promise<void> {
         "   or send `Authorization: Bearer <STUDIO_AUTH_TOKEN>` to the API.",
     );
   } else {
-    console.log("⚠️  No STUDIO_AUTH_TOKEN set — any local process that reaches this port can drive Studio.");
+    console.log(
+      "⚠️  No STUDIO_AUTH_TOKEN set — any local process that reaches this port can drive Studio.",
+    );
   }
   console.log("\nDashboard features available in your browser:");
   console.log("  • Multi-Account Gmail Switcher (+ Add Account using shared OAuth client)");

@@ -60,10 +60,7 @@ function readmeCapabilityBullets() {
 
   const startMarker = "## Core capabilities";
   const startIndex = text.indexOf(startMarker);
-  assert(
-    startIndex !== -1,
-    'README.md is missing the "## Core capabilities" heading',
-  );
+  assert(startIndex !== -1, 'README.md is missing the "## Core capabilities" heading');
 
   const afterStart = text.slice(startIndex + startMarker.length);
   const endIndex = afterStart.indexOf("\n## ");
@@ -76,10 +73,7 @@ function readmeCapabilityBullets() {
     bullets.push(match[1].trim());
   }
 
-  assert(
-    bullets.length > 0,
-    'README.md "## Core capabilities" section contains no bullet list',
-  );
+  assert(bullets.length > 0, 'README.md "## Core capabilities" section contains no bullet list');
   return bullets;
 }
 
@@ -91,9 +85,7 @@ function sourceExportsSymbol(sourcePath, symbol) {
   const escSymbol = String(symbol || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
   const namedRe = new RegExp(
-    "\\bexport\\s*(?:type\\s+)?\\{[^}]*\\b" +
-      escSymbol +
-      "\\b[^}]*\\}(?:\\s*from\\s+)?",
+    "\\bexport\\s*(?:type\\s+)?\\{[^}]*\\b" + escSymbol + "\\b[^}]*\\}(?:\\s*from\\s+)?",
   );
   if (namedRe.test(text)) return { ok: true };
 

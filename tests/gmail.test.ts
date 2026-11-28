@@ -15,10 +15,7 @@ import {
   sanitizeAccountId,
 } from "../src/tools/gmail/account-store.js";
 import { createGmailSearchTool } from "../src/tools/gmail/search.js";
-import {
-  createListEmailsTool,
-  createGetEmailTool,
-} from "../src/tools/gmail/messages.js";
+import { createListEmailsTool, createGetEmailTool } from "../src/tools/gmail/messages.js";
 import {
   createListLabelsTool,
   createCreateLabelTool,
@@ -43,9 +40,7 @@ describe("GmailClient", () => {
   it("sends Bearer token in Authorization header", async () => {
     const fetchImpl = vi.fn(async () =>
       jsonResponse(200, {
-        threads: [
-          { id: "th-123", snippet: "Hello world" },
-        ],
+        threads: [{ id: "th-123", snippet: "Hello world" }],
       }),
     ) as unknown as typeof fetch;
 
@@ -103,8 +98,8 @@ describe("GmailClient", () => {
   });
 
   it("throws GmailError with fatal=true for 401 unauthorized", async () => {
-    const fetchImpl = vi.fn(async () =>
-      new Response("Unauthorized", { status: 401 }),
+    const fetchImpl = vi.fn(
+      async () => new Response("Unauthorized", { status: 401 }),
     ) as unknown as typeof fetch;
 
     const client = new GmailClient({ accessToken: "bad_token", fetchImpl });
@@ -899,9 +894,9 @@ describe("Gmail Read Status Tools (Phase 8B)", () => {
       });
       expect(resolved.creds.emailAddress).toBe("alice.personal@gmail.com");
       expect(
-        store.listAccounts({ GMAIL_REFRESH_TOKEN: "mock-refresh-personal" }).find(
-          (a) => a.id === "personal",
-        )?.emailAddress,
+        store
+          .listAccounts({ GMAIL_REFRESH_TOKEN: "mock-refresh-personal" })
+          .find((a) => a.id === "personal")?.emailAddress,
       ).toBe("alice.personal@gmail.com");
 
       // Switch back and remove

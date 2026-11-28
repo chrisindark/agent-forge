@@ -348,7 +348,7 @@ export class DaemonRunner {
 
       this.options.onRunComplete?.(report, this.iteration);
       return report;
-    } catch (err: any) {
+    } catch (err) {
       this.lastRunDurationMs = Date.now() - startedTime;
       this.failedRuns++;
       this.consecutiveErrors++;
@@ -396,24 +396,30 @@ export class DaemonRunner {
             throw new DaemonLockError(
               `Daemon already active for tenant "${this.tenantId}" (PID ${parsed.pid}, started at ${parsed.startedAt}).`,
             );
-          } catch (err: any) {
-            if (err.code === "ESRCH") {
-              // Stale lock from terminated process
+          } catch (err) {
+            if (err instanceof DaemonLockError) {
+              throw err;
+            }
+            if ((err as NodeJS.ErrnoException).code === "ESRCH") {
+              // Stale lock from a terminated process: drop it and take over.
               try {
                 unlinkSync(this.lockPath);
-              } catch {}
-            } else if (err instanceof DaemonLockError) {
-              throw err;
+              } catch {
+                // Best-effort: a missing lock file is already the desired state.
+              }
             }
           }
         }
-      } catch (err: any) {
+      } catch (err) {
         if (err instanceof DaemonLockError) {
           throw err;
         }
+        // Corrupt/unreadable lock file: replace it rather than wedging startup.
         try {
           unlinkSync(this.lockPath);
-        } catch {}
+        } catch {
+          // Best-effort, as above.
+        }
       }
     }
 
@@ -437,7 +443,9 @@ export class DaemonRunner {
       if (existsSync(this.lockPath)) {
         unlinkSync(this.lockPath);
       }
-    } catch {}
+    } catch {
+      // Shutdown must not fail on an already-removed lock file.
+    }
   }
 }
 

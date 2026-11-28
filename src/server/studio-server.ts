@@ -14,7 +14,6 @@ import { existsSync, readdirSync } from "node:fs";
 import { loadConfig, type AppConfig } from "../core/config.js";
 import { GatewayClient } from "../core/gateway/gateway-client.js";
 import { RunTracer } from "../core/tracing/run-tracer.js";
-import type { AgentEvent } from "../core/tracing/events.js";
 import {
   createStoreEventSink,
   SqliteTriageStore,
@@ -30,7 +29,10 @@ import {
   type ResolvedGmailCredentials,
 } from "../tools/gmail/account-store.js";
 import { LabelManager } from "../agents/gmail-assistant/label-manager.js";
-import { createGmailAssistantAgent, type GmailAssistantAgent } from "../agents/gmail-assistant/agent.js";
+import {
+  createGmailAssistantAgent,
+  type GmailAssistantAgent,
+} from "../agents/gmail-assistant/agent.js";
 import { renderStudioHtml } from "./dashboard-html.js";
 import type {
   StudioServerOptions,
@@ -161,9 +163,7 @@ export class StudioServer {
     // Retention (opt-in): prune persisted events older than the configured
     // window from every tenant DB discovered under dataDir.
     if (this.eventRetentionDays > 0) {
-      const cutoff = new Date(
-        Date.now() - this.eventRetentionDays * 86_400_000,
-      ).toISOString();
+      const cutoff = new Date(Date.now() - this.eventRetentionDays * 86_400_000).toISOString();
       for (const tenantId of this.discoverTenantIds()) {
         try {
           this.store.pruneEvents(tenantId, cutoff);
@@ -342,9 +342,8 @@ export class StudioServer {
       const env = this.envFallback();
       const selected = this.accountStore.setActiveAccount(body.accountId, env);
       await this.ensureAccountProfile(selected.id);
-      const refreshed = this.accountStore
-        .listAccounts(env)
-        .find((a) => a.id === selected.id) ?? selected;
+      const refreshed =
+        this.accountStore.listAccounts(env).find((a) => a.id === selected.id) ?? selected;
       this.sendJson(res, 200, {
         ok: true,
         activeAccountId: refreshed.id,
@@ -480,8 +479,7 @@ export class StudioServer {
     if (method === "GET" && pathname === "/api/runs") {
       const agent = parsedUrl.searchParams.get("agent") || undefined;
       const statusParam = parsedUrl.searchParams.get("status");
-      const status =
-        statusParam === "ok" || statusParam === "failed" ? statusParam : undefined;
+      const status = statusParam === "ok" || statusParam === "failed" ? statusParam : undefined;
       const limit = parseInt(parsedUrl.searchParams.get("limit") || "50", 10);
 
       const runs = await this.tracer.listRuns({ agent, status, limit });
@@ -505,7 +503,8 @@ export class StudioServer {
     if (method === "POST" && pathname === "/api/cleanup/run") {
       const body = (await this.readJsonBody(req)) as CleanupRunRequest;
       const env = this.envFallback();
-      const rawAccount = body.accountId || body.tenantId || this.accountStore.getActiveAccountId(env);
+      const rawAccount =
+        body.accountId || body.tenantId || this.accountStore.getActiveAccountId(env);
       const tenantId = this.accountStore.resolveAccountId(rawAccount, env);
       const batchSize = Math.max(1, Math.min(body.batchSize || 10, 50));
       const maxTotalMessages = body.maxTotalMessages || 10;
@@ -576,7 +575,9 @@ export class StudioServer {
       const runId = decodeURIComponent(triageRunMatch[1]!);
       const run = this.store.getRun?.(tenantId, runId);
       if (!run) {
-        this.sendJson(res, 404, { error: `Triage run "${runId}" not found for tenant "${tenantId}"` });
+        this.sendJson(res, 404, {
+          error: `Triage run "${runId}" not found for tenant "${tenantId}"`,
+        });
         return;
       }
       this.sendJson(res, 200, { tenant: tenantId, run });
@@ -629,7 +630,8 @@ export class StudioServer {
         messageId?: string;
       };
       const env = this.envFallback();
-      const rawAccount = body.accountId || body.tenantId || this.accountStore.getActiveAccountId(env);
+      const rawAccount =
+        body.accountId || body.tenantId || this.accountStore.getActiveAccountId(env);
       const tenantId = this.accountStore.resolveAccountId(rawAccount, env);
       const { agent } = this.createAgentForAccount(tenantId);
 
@@ -719,7 +721,7 @@ export class StudioServer {
     const origin = req.headers.origin;
     if (origin === undefined) return;
     if (origin === "null") {
-      throw new StudioHttpError(403, "Origin \"null\" is not allowed.");
+      throw new StudioHttpError(403, 'Origin "null" is not allowed.');
     }
 
     let originUrl: URL;
@@ -825,7 +827,11 @@ export class StudioServer {
   startScheduler(opts?: StudioSchedulerOptions): StudioSchedulerStatus {
     this.stopScheduler();
     const env = this.envFallback();
-    const rawAccount = opts?.accountId || opts?.tenantId || this.schedulerStatus.accountId || this.accountStore.getActiveAccountId(env);
+    const rawAccount =
+      opts?.accountId ||
+      opts?.tenantId ||
+      this.schedulerStatus.accountId ||
+      this.accountStore.getActiveAccountId(env);
     const tenantId = this.accountStore.resolveAccountId(rawAccount, env);
     const creds = this.accountStore.resolveCredentials(tenantId, env);
 
@@ -1040,11 +1046,7 @@ export class StudioServer {
    * The stream starts at "now"; history is served by
    * `GET /api/triage/runs/:runId/events`.
    */
-  private handleEventsStream(
-    req: IncomingMessage,
-    res: ServerResponse,
-    parsedUrl: URL,
-  ): void {
+  private handleEventsStream(req: IncomingMessage, res: ServerResponse, parsedUrl: URL): void {
     const tenant = parsedUrl.searchParams.get("tenant") || "personal";
     const runId = parsedUrl.searchParams.get("runId") || undefined;
 

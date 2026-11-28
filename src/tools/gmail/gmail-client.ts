@@ -213,7 +213,10 @@ export function extractBodyFromPayload(payload?: GmailRawMessagePart): string | 
 
   // Fallback to HTML without tags
   if (htmlCandidate) {
-    return htmlCandidate.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    return htmlCandidate
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
   }
 
   return undefined;
@@ -284,7 +287,10 @@ export class GmailClient {
 
       if (!res.ok) {
         const text = await res.text().catch(() => "");
-        throw new GmailError(res.status, `Failed to refresh OAuth token: ${text || res.statusText}`);
+        throw new GmailError(
+          res.status,
+          `Failed to refresh OAuth token: ${text || res.statusText}`,
+        );
       }
 
       const json = (await res.json()) as { access_token?: string };
@@ -318,7 +324,10 @@ export class GmailClient {
       maxResults: String(opts.maxResults ?? 5),
     });
 
-    const res = await this.request<GmailListThreadsResponse>(`/threads?${params.toString()}`, signal);
+    const res = await this.request<GmailListThreadsResponse>(
+      `/threads?${params.toString()}`,
+      signal,
+    );
     return res.threads ?? [];
   }
 
@@ -391,10 +400,7 @@ export class GmailClient {
   /**
    * Create a new label in the mailbox.
    */
-  async createLabel(
-    opts: GmailCreateLabelOptions,
-    signal?: AbortSignal,
-  ): Promise<GmailLabel> {
+  async createLabel(opts: GmailCreateLabelOptions, signal?: AbortSignal): Promise<GmailLabel> {
     return this.request<GmailLabel>(
       "/labels",
       {
@@ -446,9 +452,7 @@ export class GmailClient {
     isRetry = false,
   ): Promise<T> {
     const init: RequestInit =
-      initOrSignal instanceof AbortSignal
-        ? { method: "GET" }
-        : (initOrSignal ?? { method: "GET" });
+      initOrSignal instanceof AbortSignal ? { method: "GET" } : (initOrSignal ?? { method: "GET" });
     const signal: AbortSignal | undefined =
       initOrSignal instanceof AbortSignal ? initOrSignal : maybeSignal;
 

@@ -118,9 +118,7 @@ async function main(): Promise<void> {
     timeoutMs: config.TOOL_TIMEOUT_MS,
   });
   const tenantId = creds.accountId;
-  const accountDisplay = creds.emailAddress
-    ? `${creds.emailAddress} (id: ${tenantId})`
-    : tenantId;
+  const accountDisplay = creds.emailAddress ? `${creds.emailAddress} (id: ${tenantId})` : tenantId;
 
   const store = new SqliteTriageStore({
     baseDir: dataDir,

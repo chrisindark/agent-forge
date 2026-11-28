@@ -4,11 +4,7 @@
  */
 import type { GmailClient } from "../../tools/gmail/gmail-client.js";
 import { LabelManager } from "./label-manager.js";
-import type {
-  RollbackItemResult,
-  RollbackRunResult,
-  TriageStore,
-} from "./storage/types.js";
+import type { RollbackItemResult, RollbackRunResult, TriageStore } from "./storage/types.js";
 
 export interface RollbackOptions {
   signal?: AbortSignal;
@@ -62,9 +58,7 @@ export async function rollbackEmail(
 
   // 2. Restore INBOX if it was removed or if email was archived
   const labelsToRestore: string[] = [];
-  const removedSet = new Set(
-    (record.labelsRemoved ?? []).map((l) => l.toUpperCase()),
-  );
+  const removedSet = new Set((record.labelsRemoved ?? []).map((l) => l.toUpperCase()));
   if (removedSet.has("INBOX") || !record.retainedInInbox) {
     labelsToRestore.push("INBOX");
   }
@@ -117,9 +111,7 @@ export async function rollbackRun(
   runId: string,
   opts?: RollbackOptions,
 ): Promise<RollbackRunResult> {
-  let records = store.getRecordsByRun
-    ? await store.getRecordsByRun(tenantId, runId)
-    : [];
+  let records = store.getRecordsByRun ? await store.getRecordsByRun(tenantId, runId) : [];
 
   // Fallback to listRecords if getRecordsByRun not available
   if (records.length === 0 && store.listRecords) {

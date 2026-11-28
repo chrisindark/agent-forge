@@ -49,10 +49,7 @@ export interface AgentLoopOptions {
   runId?: string;
 }
 
-export async function runAgent(
-  userMessage: string,
-  opts: AgentLoopOptions,
-): Promise<AgentResult> {
+export async function runAgent(userMessage: string, opts: AgentLoopOptions): Promise<AgentResult> {
   const maxSteps = opts.maxSteps ?? 8;
   const budgetTokens = opts.budgetTokens ?? 50_000;
   const runId = opts.runId ?? `run-${Date.now()}`;
@@ -74,7 +71,8 @@ export async function runAgent(
 
   try {
     for (steps = 1; steps <= maxSteps; steps++) {
-      if (opts.signal?.aborted) return fail(usage, steps - 1, "aborted", "Run aborted before LLM call");
+      if (opts.signal?.aborted)
+        return fail(usage, steps - 1, "aborted", "Run aborted before LLM call");
 
       const resp = await opts.llm.chat(
         {
@@ -149,7 +147,9 @@ export async function runAgent(
                   toolName: req.toolName,
                   callId: req.callId,
                   approved,
-                  reason: approved ? undefined : `Approval denied for mutating tool "${req.toolName}".`,
+                  reason: approved
+                    ? undefined
+                    : `Approval denied for mutating tool "${req.toolName}".`,
                 });
                 return approved;
               }
@@ -211,6 +211,13 @@ export async function runAgent(
       terminationReason,
       error,
     });
-    return { ok: false, content: null, steps: doneSteps, usage: runUsage, terminationReason, error };
+    return {
+      ok: false,
+      content: null,
+      steps: doneSteps,
+      usage: runUsage,
+      terminationReason,
+      error,
+    };
   }
 }

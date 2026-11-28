@@ -6,11 +6,7 @@
  */
 import { z } from "zod";
 import type { ToolDef } from "../../core/types.js";
-import type {
-  GmailClient,
-  GmailLabel,
-  GmailModifyMessageResponse,
-} from "./gmail-client.js";
+import type { GmailClient, GmailLabel, GmailModifyMessageResponse } from "./gmail-client.js";
 
 // ============================================================================
 // 1. list_labels
@@ -64,7 +60,9 @@ export const CreateLabelArgsSchema = z.object({
     .string()
     .min(1)
     .max(100)
-    .describe("Display name for the new Gmail label (e.g. 'AI/Action Required', 'AI/Important', 'Finance')"),
+    .describe(
+      "Display name for the new Gmail label (e.g. 'AI/Action Required', 'AI/Important', 'Finance')",
+    ),
   labelListVisibility: z
     .enum(["labelShow", "labelShowIfUnread", "labelHide"])
     .optional()
@@ -109,10 +107,7 @@ export const createGmailCreateLabelTool = createCreateLabelTool;
 // ============================================================================
 
 export const ApplyLabelArgsSchema = z.object({
-  messageId: z
-    .string()
-    .min(1)
-    .describe("The unique ID of the Gmail email message to modify"),
+  messageId: z.string().min(1).describe("The unique ID of the Gmail email message to modify"),
   addLabelIds: z
     .array(z.string())
     .optional()

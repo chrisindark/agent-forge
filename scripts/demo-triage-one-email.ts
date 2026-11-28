@@ -19,9 +19,7 @@ async function main() {
     return;
   }
 
-  console.log(
-    `\nProcessed ${report.totalProcessed} email(s) in ${report.durationMs}ms`,
-  );
+  console.log(`\nProcessed ${report.totalProcessed} email(s) in ${report.durationMs}ms`);
   console.log("Summary:", report.summary);
 
   const [record] = report.records;
@@ -34,12 +32,8 @@ async function main() {
     console.log(JSON.stringify(record.classification, null, 2));
     console.log("\n--- Deterministic Policy Decision ---");
     console.log(`Keep in Inbox:   ${record.policy.keepInInbox}`);
-    console.log(
-      `Labels to apply: ${record.policy.labelsToApply.join(", ") || "(none)"}`,
-    );
-    console.log(
-      `Labels to remove: ${record.policy.labelsToRemove.join(", ") || "(none)"}`,
-    );
+    console.log(`Labels to apply: ${record.policy.labelsToApply.join(", ") || "(none)"}`);
+    console.log(`Labels to remove: ${record.policy.labelsToRemove.join(", ") || "(none)"}`);
     console.log(`Archive Candidate: ${record.policy.archiveCandidate}`);
     console.log(`Reason: ${record.policy.reason}`);
     console.log(`Reasons: ${record.policy.reasons.join(", ") || "(none)"}`);

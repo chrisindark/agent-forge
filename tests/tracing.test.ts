@@ -8,7 +8,7 @@ import {
   extractRunCorrelation,
   lookupGatewayTraceByHash,
 } from "../src/core/tracing/correlation.js";
-import type { RunEvent, RunRecord } from "../src/index.js";
+import type { RunRecord } from "../src/index.js";
 import { ToolRegistry } from "../src/core/tools/registry.js";
 import { ToolExecutor } from "../src/core/tools/executor.js";
 import { runAgent } from "../src/core/agent-loop.js";

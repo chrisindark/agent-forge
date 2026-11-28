@@ -9,7 +9,7 @@ export interface ModelPricingRate {
 }
 
 export const DEFAULT_MODEL_RATES: Record<string, ModelPricingRate> = {
-  "openai/gpt-oss-20b": { promptPerMillion: 0.15, completionPerMillion: 0.60 },
+  "openai/gpt-oss-20b": { promptPerMillion: 0.15, completionPerMillion: 0.6 },
   "groq/llama-3.3-70b-versatile": { promptPerMillion: 0.59, completionPerMillion: 0.79 },
   "llama-3.3-70b-versatile": { promptPerMillion: 0.59, completionPerMillion: 0.79 },
   "groq/llama-3.1-8b-instant": { promptPerMillion: 0.05, completionPerMillion: 0.08 },
@@ -21,7 +21,7 @@ export const DEFAULT_MODEL_RATES: Record<string, ModelPricingRate> = {
 /** Default fallback rate when a model is not explicitly listed and not local. */
 export const DEFAULT_FALLBACK_RATE: ModelPricingRate = {
   promptPerMillion: 0.15,
-  completionPerMillion: 0.50,
+  completionPerMillion: 0.5,
 };
 
 /**
@@ -50,7 +50,8 @@ export function calculateModelCost(
   }
 
   // 2. Lookup in customRates or DEFAULT_MODEL_RATES
-  const rates = customRates?.[model] ??
+  const rates =
+    customRates?.[model] ??
     customRates?.[normalized] ??
     DEFAULT_MODEL_RATES[model] ??
     DEFAULT_MODEL_RATES[normalized] ??

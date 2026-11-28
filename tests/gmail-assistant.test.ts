@@ -6,7 +6,6 @@ import { bufferSink } from "../src/core/tracing/events.js";
 import type { RunEvent } from "../src/core/types.js";
 import {
   EmailClassificationSchema,
-  EmailClassificationBatchSchema,
   extractEmailClassifications,
   type EmailClassification,
 } from "../src/agents/gmail-assistant/types.js";
@@ -14,17 +13,13 @@ import {
   evaluateInboxPolicy,
   DEFAULT_LABEL_TAXONOMY,
 } from "../src/agents/gmail-assistant/policy.js";
-import {
-  LabelManager,
-} from "../src/agents/gmail-assistant/label-manager.js";
-import {
-  runClassificationWorkflow,
-} from "../src/agents/gmail-assistant/workflow.js";
-import {
-  isRetryableRateLimitError,
-} from "../src/agents/gmail-assistant/cleanup-runner.js";
+import { LabelManager } from "../src/agents/gmail-assistant/label-manager.js";
+import { isRetryableRateLimitError } from "../src/agents/gmail-assistant/cleanup-runner.js";
 import { MemoryTriageStore } from "../src/agents/gmail-assistant/storage/memory-store.js";
-import { SqliteTriageStore, createStoreEventSink } from "../src/agents/gmail-assistant/storage/sqlite-store.js";
+import {
+  SqliteTriageStore,
+  createStoreEventSink,
+} from "../src/agents/gmail-assistant/storage/sqlite-store.js";
 import { GmailClient } from "../src/tools/gmail/gmail-client.js";
 
 describe("GmailAssistantAgent", () => {
@@ -55,9 +50,7 @@ describe("GmailAssistantAgent", () => {
       if (url.includes("gmail.googleapis.com")) {
         return new Response(
           JSON.stringify({
-            threads: [
-              { id: "th-42", snippet: "Q3 earnings report ready for review." },
-            ],
+            threads: [{ id: "th-42", snippet: "Q3 earnings report ready for review." }],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -160,7 +153,9 @@ describe("GmailAssistantAgent", () => {
                 { name: "From", value: "legal@vendor.com" },
               ],
               body: {
-                data: Buffer.from("Please find the renewal agreement attached.", "utf-8").toString("base64url"),
+                data: Buffer.from("Please find the renewal agreement attached.", "utf-8").toString(
+                  "base64url",
+                ),
               },
             },
           }),
@@ -463,9 +458,9 @@ The user wants to classify an AWS invoice. This is financial in nature.
   });
 
   it("throws a descriptive error when output is completely unparseable", () => {
-    expect(() =>
-      extractEmailClassifications("I am unable to parse this email."),
-    ).toThrow(/Failed to parse classification JSON/);
+    expect(() => extractEmailClassifications("I am unable to parse this email.")).toThrow(
+      /Failed to parse classification JSON/,
+    );
   });
 });
 
@@ -588,9 +583,7 @@ describe("GmailAssistantAgent.classify", () => {
       fetchImpl,
     });
 
-    const result = await agent.classify([
-      { id: "th-1", subject: "Test", snippet: "Test snippet" },
-    ]);
+    const result = await agent.classify([{ id: "th-1", subject: "Test", snippet: "Test snippet" }]);
 
     expect(result.ok).toBe(false);
     expect(result.classifications).toEqual([]);
@@ -638,7 +631,7 @@ describe("Phase 5 Inbox Safety Policy (evaluateInboxPolicy)", () => {
       urgency: "none",
       actionRequired: false,
       suggestedAction: "keep",
-      confidence: 0.90,
+      confidence: 0.9,
       reason: "Annual tax filing documents",
     });
 
@@ -872,7 +865,11 @@ describe("Phase 5 Classification Workflow & Batch Processing (agent.processBatch
         const body = JSON.parse(String(init.body));
         modifiedMessages.push({ id: "msg-30", body });
         return new Response(
-          JSON.stringify({ id: "msg-30", threadId: "th-30", labelIds: ["INBOX", "label-finance-id"] }),
+          JSON.stringify({
+            id: "msg-30",
+            threadId: "th-30",
+            labelIds: ["INBOX", "label-finance-id"],
+          }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
@@ -1095,7 +1092,9 @@ describe("Phase 6 Labeling & Inbox Policy (Invariants & LabelManager)", () => {
       expect(decisionArchive.archiveCandidate).toBe(true);
       expect(decisionArchive.keepInInbox).toBe(false);
       expect(decisionArchive.labelsToRemove).toContain("INBOX");
-      expect(decisionArchive.reasons.some((r) => r.includes("INBOX label marked for removal"))).toBe(true);
+      expect(
+        decisionArchive.reasons.some((r) => r.includes("INBOX label marked for removal")),
+      ).toBe(true);
     });
 
     it("NEVER archives actionable, urgent, high importance, or low confidence emails even when allowArchiving is true", () => {
@@ -1541,8 +1540,6 @@ describe("Stepwise Execution & Descending Date Sorting", () => {
 
 describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanupInbox)", () => {
   it("skips already processed messages and deduplicates without re-running model inference", async () => {
-    let classifiedThreadIds: string[] = [];
-
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
 
@@ -1660,7 +1657,7 @@ describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanup
   });
 
   it("resumes from stored checkpoint and respects maxTotalMessages", async () => {
-    let queriedTokens: Array<string | null> = [];
+    const queriedTokens: Array<string | null> = [];
 
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
@@ -1767,10 +1764,22 @@ describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanup
 
   describe("Phase 8 Rate Limiting & Operational Resilience", () => {
     it("identifies retryable rate limit and transient gateway errors", () => {
-      expect(isRetryableRateLimitError("Gateway POST /api/v1/chat/completions returned 429")).toBe(true);
-      expect(isRetryableRateLimitError("Gemini API returned error: 503 - This model is currently experiencing high demand")).toBe(true);
-      expect(isRetryableRateLimitError("ResourceExhausted: Quota exceeded for quota metric")).toBe(true);
-      expect(isRetryableRateLimitError("Gateway request timed out after 120000ms: /api/v1/chat/completions")).toBe(true);
+      expect(isRetryableRateLimitError("Gateway POST /api/v1/chat/completions returned 429")).toBe(
+        true,
+      );
+      expect(
+        isRetryableRateLimitError(
+          "Gemini API returned error: 503 - This model is currently experiencing high demand",
+        ),
+      ).toBe(true);
+      expect(isRetryableRateLimitError("ResourceExhausted: Quota exceeded for quota metric")).toBe(
+        true,
+      );
+      expect(
+        isRetryableRateLimitError(
+          "Gateway request timed out after 120000ms: /api/v1/chat/completions",
+        ),
+      ).toBe(true);
       expect(isRetryableRateLimitError("Rate limit exceeded. Please wait 4s")).toBe(true);
 
       // Non-retryable / fatal errors
@@ -2018,10 +2027,10 @@ describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanup
         if (url.includes("/messages/msg-archive-1/modify") && init?.method === "POST") {
           const body = JSON.parse(String(init.body));
           modifiedCalls.push({ id: "msg-archive-1", body });
-          return new Response(
-            JSON.stringify({ id: "msg-archive-1", labelIds: ["INBOX"] }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          );
+          return new Response(JSON.stringify({ id: "msg-archive-1", labelIds: ["INBOX"] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
         }
 
         if (url.endsWith("/labels") && (!init || init.method === "GET")) {
@@ -2265,11 +2274,7 @@ describe("AgentEvent stream — classify bridging (EventPublisher)", () => {
     expect(finished.data.steps).toBe(1);
 
     // Legacy onEvent channel still receives raw core RunEvents untouched
-    expect(rawRunEvents.map((e) => e.type)).toEqual([
-      "run_started",
-      "llm_call",
-      "run_finished",
-    ]);
+    expect(rawRunEvents.map((e) => e.type)).toEqual(["run_started", "llm_call", "run_finished"]);
 
     // seq is monotonic and contiguous for this run
     expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i));
