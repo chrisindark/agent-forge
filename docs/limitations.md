@@ -30,6 +30,10 @@ Every run's `AgentEvent` stream is persisted to the tenant DB (`run_events`) via
 ## 2. Deferred Capabilities
 
 - **Streaming Completions:** Real-time token streaming in the agent loop is deferred until Echo Gate streaming contracts are finalized.
+- **No Published CLI:** the tarball is library-only (`exports["."]` →
+  `dist/index.js`). Operators (`studio`, `daemon`, `auth:gmail`,
+  `cleanup:inbox`, …) live in `scripts/` and run through `tsx` from a checkout;
+  publishing them as `bin` entries would require a compiled `scripts/` build.
 - **Gateway v2 Mutating Tools:** `create_api_key`, `revoke_api_key`, `queue_evaluation`, and `calculate_costs` are unshipped; they must adopt the existing approval gate and mutation budget.
 - **NestJS Server Surface (ADR 0004):** The harness core remains plain TypeScript; NestJS is deferred for a potential future server-side control plane.
 

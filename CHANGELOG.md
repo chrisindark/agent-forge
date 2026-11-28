@@ -50,10 +50,15 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 - **Operations & tooling** — continuous `DaemonRunner` with lockfile and
   exponential backoff (`npm run daemon`), gitleaks/coverage/doc-capability CI
   gates, `npm run docs:check`, and agent skills under `.agents/skills/`.
+- **Packaging** — `package.json` now publishes deliberately: `files` allow-lists
+  `dist/` and the top-level docs, an `exports` map (`.` plus `./package.json`)
+  matches `main`/`types`, and `repository`/`homepage`/`bugs` point at the GitHub
+  repo. `tests/package-metadata.test.ts` guards those invariants, including that
+  any future `bin` entry resolves into `dist/` rather than TypeScript sources.
 
 ### Changed
 
-- Hermetic suite grew from 44 tests in 7 files to **223 tests in 18 files**.
+- Hermetic suite grew from 44 tests in 7 files to **258 tests in 20 files**.
 - `npm run check` is now the documented aggregate gate
   (`typecheck && test && build && docs:check`).
 

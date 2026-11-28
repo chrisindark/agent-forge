@@ -1,8 +1,10 @@
 # API Reference
 
-Public surface = whatever `src/index.ts` re-exports (`main: dist/index.js`,
-`types: dist/index.d.ts`). Everything below ships in the current build; treat
-signatures as unstable until 1.0 (see [RELEASES.md](./RELEASES.md)).
+Public surface = whatever `src/index.ts` re-exports, reachable only through the
+top-level entry (`exports["."]` → `dist/index.js`, `dist/index.d.ts`, mirrored
+by `main`/`types`). Deep `dist/` paths are not part of the contract. Everything
+below ships in the current build; treat signatures as unstable until 1.0 (see
+[RELEASES.md](./RELEASES.md)).
 
 - [Configuration](#configuration)
 - [Errors](#errors)
