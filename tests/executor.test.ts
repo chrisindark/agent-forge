@@ -100,6 +100,59 @@ describe("ToolExecutor", () => {
     expect(outcome.error?.message).toMatch(/25ms/);
   }, 1_000);
 
+  it("aborts the handler signal when the per-tool timeout fires", async () => {
+    let handlerSignal: AbortSignal | undefined;
+    let abortedAt: number | undefined;
+    const executor = new ToolExecutor(
+      new ToolRegistry().register(
+        addTool({
+          timeoutMs: 25,
+          handler: (_args, toolCtx) =>
+            new Promise((resolve, reject) => {
+              handlerSignal = toolCtx.signal;
+              toolCtx.signal?.addEventListener(
+                "abort",
+                () => {
+                  abortedAt = Date.now();
+                  reject(new DOMException("Aborted", "AbortError"));
+                },
+                { once: true },
+              );
+              setTimeout(() => resolve({ sum: 0 }), 200);
+            }),
+        }),
+      ),
+    );
+    const outcome = await executor.run(call("add", { a: 1, b: 1 }), ctx);
+    expect(outcome.error?.code).toBe("timeout");
+    expect(handlerSignal?.aborted).toBe(true);
+    expect(abortedAt).toBeTypeOf("number");
+  }, 1_000);
+
+  it("links the run signal into the handler and reports aborted", async () => {
+    const controller = new AbortController();
+    let handlerSignal: AbortSignal | undefined;
+    const executor = new ToolExecutor(
+      new ToolRegistry().register(
+        addTool({
+          handler: async (_args, toolCtx) => {
+            handlerSignal = toolCtx.signal;
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            return { sum: 0 };
+          },
+        }),
+      ),
+    );
+    const pending = executor.run(call("add", { a: 1, b: 1 }), {
+      ...ctx,
+      signal: controller.signal,
+    });
+    controller.abort();
+    const outcome = await pending;
+    expect(outcome.error?.code).toBe("aborted");
+    expect(handlerSignal?.aborted).toBe(true);
+  }, 1_000);
+
   it("uses the executor default timeout when the tool has none", async () => {
     const registry = new ToolRegistry().register(
       addTool({

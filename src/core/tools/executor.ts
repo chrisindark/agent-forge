@@ -173,18 +173,27 @@ export class ToolExecutor {
     }
 
     const timeoutMs = tool.timeoutMs ?? this.defaultTimeoutMs;
+    // The handler gets its own signal, linked to the run's: it fires when the
+    // run is cancelled *and* when this call's deadline expires, so in-flight
+    // I/O (fetch, gateway/gmail clients) is actually cancelled, not orphaned.
+    const linked = createLinkedSignal(ctx.signal);
     try {
       const result = await withTimeout(
-        tool.handler(parsed.data as never, { ...ctx, signal: mergeSignals(ctx.signal) }),
+        tool.handler(parsed.data as never, { ...ctx, signal: linked.signal }),
         timeoutMs,
-        ctx.signal,
+        linked.signal,
       );
       if (tool.mutating) {
         this.mutationsExecuted++;
       }
       return finish({ ok: true, result });
     } catch (err) {
+      if (err instanceof ToolTimeoutError) {
+        linked.abort(err);
+      }
       return finish({ ok: false, error: classifyThrown(err, timeoutMs) });
+    } finally {
+      linked.dispose();
     }
   }
 
@@ -224,9 +233,9 @@ export class ToolTimeoutError extends Error {
 async function withTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
-  signal?: AbortSignal,
+  signal: AbortSignal,
 ): Promise<T> {
-  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
 
   let timer: NodeJS.Timeout | undefined;
   let onAbort: (() => void) | undefined;
@@ -236,20 +245,45 @@ async function withTimeout<T>(
   });
 
   const abort = new Promise<never>((_, reject) => {
-    if (!signal) return;
     onAbort = () => reject(new DOMException("Aborted", "AbortError"));
     signal.addEventListener("abort", onAbort, { once: true });
   });
+
+  // A handler that settles *after* the race is decided must not surface as an
+  // unhandled rejection — the outcome was already reported.
+  void promise.catch(() => {});
 
   try {
     return await Promise.race([promise, timeout, abort]);
   } finally {
     if (timer) clearTimeout(timer);
-    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
   }
 }
 
-/** Placeholder for run-level cancellation wiring (M3/M5). */
-function mergeSignals(signal?: AbortSignal): AbortSignal | undefined {
-  return signal;
+interface LinkedSignal {
+  /** Passed to the tool handler as `ctx.signal`. */
+  signal: AbortSignal;
+  /** Cancel the handler's signal (deadline expiry) with an optional reason. */
+  abort(reason?: unknown): void;
+  /** Detach from the parent signal; call once the call is settled. */
+  dispose(): void;
+}
+
+/**
+ * Child signal that fires when the parent aborts or when the caller aborts it
+ * (tool deadline). Kept local to the executor so no tool can cancel the run.
+ */
+function createLinkedSignal(parent?: AbortSignal): LinkedSignal {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(parent?.reason);
+  if (parent) {
+    if (parent.aborted) controller.abort(parent.reason);
+    else parent.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    abort: (reason) => controller.abort(reason),
+    dispose: () => parent?.removeEventListener("abort", onAbort),
+  };
 }

@@ -186,6 +186,12 @@ validation, timeout (`ToolTimeoutError`), abort, and handler crashes all become
 structured outcomes with distinct codes, then tool-message content of the shape
 `{ok:true,result}` / `{ok:false,error}` so the model can self-correct.
 
+Each call's handler receives its own `ctx.signal`, linked to the run's signal
+and aborted when the per-tool deadline expires — so a handler that forwards it
+(`GatewayClient`, `GmailClient`, `fetch`) cancels its in-flight work instead of
+leaving it orphaned. Cancellation is cooperative: a handler that ignores
+`ctx.signal` keeps running after the `timeout` outcome is reported.
+
 ## Gateway transport
 
 ### `GatewayClient`

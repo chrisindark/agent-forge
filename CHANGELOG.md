@@ -68,6 +68,11 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   `.prettierrc.json` / `.prettierignore`; `npm run lint`, `lint:fix`, `format`,
   and `format:check`, with `lint` + `format:check` enforced in the CI
   `checks` job.
+- **Tool timeout cancellation** — `ToolExecutor` now passes each handler a
+  `ctx.signal` linked to the run's signal and aborts it when the per-tool
+  deadline fires, so gateway/Gmail/fetch I/O actually stops on a `timeout`
+  outcome instead of running on detached. A handler that settles after the
+  deadline can no longer raise an unhandled rejection.
 - **Packaging** — `package.json` now publishes deliberately: `files` allow-lists
   `dist/` and the top-level docs, an `exports` map (`.` plus `./package.json`)
   matches `main`/`types`, and `repository`/`homepage`/`bugs` point at the GitHub
@@ -76,7 +81,7 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 
 ### Changed
 
-- Hermetic suite grew from 44 tests in 7 files to **265 tests in 20 files**.
+- Hermetic suite grew from 44 tests in 7 files to **267 tests in 20 files**.
 - `npm run check` is now the documented aggregate gate
   (`typecheck && test && build && docs:check`).
 
