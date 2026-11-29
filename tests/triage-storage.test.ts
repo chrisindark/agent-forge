@@ -504,3 +504,28 @@ describe("SqliteTriageStore: retention & orphan reaping", () => {
     expect(store.reapOrphanRuns("personal", cutoff)).toEqual([]);
   });
 });
+
+describe("SqliteTriageStore: close is terminal", () => {
+  it("refuses to reopen a connection after close", () => {
+    const store = new SqliteTriageStore({ dbPath: ":memory:" });
+    store.init();
+    store.recordRun({
+      runId: "close-1",
+      tenantId: "personal",
+      command: "cleanupInbox",
+      dryRun: true,
+      allowArchiving: false,
+      totalScanned: 0,
+      totalProcessed: 0,
+      totalSkipped: 0,
+      status: "completed",
+      startedAt: new Date().toISOString(),
+    });
+
+    store.close();
+
+    // A late run must fail loudly rather than transparently resurrect the handle.
+    expect(() => store.getRun("personal", "close-1")).toThrow(/closed/i);
+    expect(() => store.close()).not.toThrow();
+  });
+});

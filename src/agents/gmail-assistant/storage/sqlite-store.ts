@@ -59,6 +59,8 @@ export class SqliteTriageStore implements TriageStore {
   private readonly baseDir: string;
   private readonly dbPath?: string;
   private readonly connections = new Map<string, TenantDbConnection>();
+  /** Once closed, the store stays closed: late work must not reopen a handle. */
+  private closed = false;
 
   constructor(opts?: SqliteTriageStoreOptions) {
     this.baseDir = opts?.baseDir ?? "./data/tenants";
@@ -73,6 +75,9 @@ export class SqliteTriageStore implements TriageStore {
   }
 
   private getConn(tenantId: string): TenantDbConnection {
+    if (this.closed) {
+      throw new Error("Triage store is closed; refusing to reopen a connection.");
+    }
     const existing = this.connections.get(tenantId);
     if (existing) {
       return existing;
@@ -810,6 +815,7 @@ export class SqliteTriageStore implements TriageStore {
   }
 
   close(): void {
+    this.closed = true;
     for (const conn of this.connections.values()) {
       try {
         conn.db.close();

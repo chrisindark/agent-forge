@@ -1384,3 +1384,85 @@ describe("Studio shutdown drains in-flight runs", () => {
     expect(server.getSchedulerStatus().lastReport).toBeDefined();
   }, 10_000);
 });
+
+describe("Studio shutdown gives up on a run that outlives the drain timeout", () => {
+  let server: StudioServer;
+  let dataDir: string;
+  let stopped = false;
+  let onMessagesStarted: (() => void) | null = null;
+  let releaseMessages: (() => void) | null = null;
+
+  beforeAll(async () => {
+    const { vi } = await import("vitest");
+    dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-drain-timeout-"));
+
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+
+      if (url.includes("/api/v1/health/")) return json({ status: "healthy" });
+      if (url.endsWith("/gmail/v1/users/me/profile")) {
+        return json({ emailAddress: "timeout.user@gmail.com" });
+      }
+      if (url.includes("/gmail/v1/users/me/messages")) {
+        onMessagesStarted?.();
+        await new Promise<void>((resolve) => {
+          releaseMessages = resolve;
+        });
+        return json({ messages: [] });
+      }
+      return json({ ok: true });
+    }) as unknown as typeof fetch;
+
+    const testConfig = loadConfig({
+      GATEWAY_API_KEY: "test-gateway-key",
+      GATEWAY_URL: "http://localhost:8000",
+      GMAIL_ACCESS_TOKEN: "tok-drain-timeout",
+      GMAIL_REFRESH_TOKEN: "ref-drain-timeout",
+    });
+
+    server = new StudioServer({ port: 3849, config: testConfig, dataDir, fetchImpl: mockFetch });
+    await server.start();
+  });
+
+  afterAll(async () => {
+    releaseMessages?.();
+    if (!stopped) await server.stop();
+    const { rmSync } = await import("node:fs");
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it("returns after timeoutMs and the abandoned run fails against the closed store", async () => {
+    server.startScheduler({ intervalMinutes: 60, tenantId: "personal" });
+    const internals = server as unknown as { executeScheduledRun(): Promise<void> };
+
+    const started = new Promise<void>((resolve) => {
+      onMessagesStarted = resolve;
+    });
+    const run = internals.executeScheduledRun();
+    await started;
+
+    const startedAt = Date.now();
+    await server.stop(50);
+    stopped = true;
+    const elapsed = Date.now() - startedAt;
+
+    // Shutdown was bounded rather than waiting on a run that never yields.
+    expect(elapsed).toBeLessThan(2_000);
+    expect(server.getSchedulerStatus().lastError).toBeUndefined();
+
+    // Releasing the parked call resumes a run whose store has just been closed.
+    onMessagesStarted = null;
+    releaseMessages?.();
+    releaseMessages = null;
+    await run;
+
+    // `executeScheduledRun` never rejects; the failure lands on scheduler status.
+    expect(server.getSchedulerStatus().lastError).toContain("closed");
+    expect(server.getSchedulerStatus().lastReport).toBeUndefined();
+  }, 10_000);
+});

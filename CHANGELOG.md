@@ -77,6 +77,11 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   closing the SQLite store, so shutdown cannot fail a run's writes. Shutdown
   also refuses new work: `POST /api/cleanup/run` returns `503` and the
   scheduler stops instead of starting another run.
+- **Terminal SQLite store close** — `SqliteTriageStore.close()` now marks the
+  instance closed, so later calls throw instead of lazily reopening a fresh
+  connection. Without this, a cleanup run that outlived Studio's drain timeout
+  resumed against a newly opened database that shutdown never closed and
+  reported success. The drain-timeout path now has direct test coverage.
 - **Daemon event sinks** — the previously parsed-but-inert `daemon --events=`
   flag now works: `DaemonOptions.eventSinks` receives each iteration's
   `AgentEvent` envelope stream, and the CLI builds them from `sqlite`
@@ -105,7 +110,7 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 
 ### Changed
 
-- Hermetic suite grew from 44 tests in 7 files to **288 tests in 21 files**.
+- Hermetic suite grew from 44 tests in 7 files to **290 tests in 21 files**.
 - `npm run check` is now the documented aggregate gate
   (`typecheck && test && build && docs:check`).
 
