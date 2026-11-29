@@ -216,7 +216,10 @@ export function renderStudioHtml(): string {
         </div>
         <div class="grid grid-cols-1 md:grid-cols-6 gap-3.5 items-end text-xs">
           <div>
-            <label for="sched-cron" class="block font-medium text-slate-400 mb-1">Cron (overrides interval)</label>
+            <div class="flex items-center justify-between mb-1">
+              <label for="sched-cron" class="block font-medium text-slate-400">Cron (overrides interval)</label>
+              <button type="button" onclick="previewCron()" class="text-[11px] text-emerald-400 hover:text-emerald-300 font-medium">Preview</button>
+            </div>
             <input type="text" id="sched-cron" placeholder="0 8 * * 1-5" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-emerald-500">
           </div>
           <div>
@@ -251,6 +254,7 @@ export function renderStudioHtml(): string {
             </button>
           </div>
         </div>
+        <div id="cron-preview" class="hidden mt-2 text-[11px] font-mono text-slate-400"></div>
       </div>
 
       <!-- Overview Stats Cards -->
@@ -918,6 +922,33 @@ export function renderStudioHtml(): string {
         }
       } catch (err) {
         console.error('Failed to load scheduler status:', err);
+      }
+    }
+
+    async function previewCron() {
+      const el = document.getElementById('cron-preview');
+      if (!el) return;
+      const schedule = (document.getElementById('sched-cron')?.value || '').trim();
+      el.classList.remove('hidden');
+      if (!schedule) {
+        el.className = 'mt-2 text-[11px] font-mono text-rose-400';
+        el.textContent = 'Enter a cron expression to preview.';
+        return;
+      }
+      try {
+        const res = await fetch('/api/scheduler/preview?schedule=' + encodeURIComponent(schedule) + '&count=5');
+        const data = await res.json();
+        if (!res.ok) {
+          el.className = 'mt-2 text-[11px] font-mono text-rose-400';
+          el.textContent = data.error || 'Invalid cron expression.';
+          return;
+        }
+        const next = (data.occurrences || []).map(function (iso) { return new Date(iso).toLocaleString(); }).join('  ·  ');
+        el.className = 'mt-2 text-[11px] font-mono text-slate-400';
+        el.textContent = 'Next ' + data.count + ' (local time): ' + next;
+      } catch (err) {
+        el.className = 'mt-2 text-[11px] font-mono text-rose-400';
+        el.textContent = 'Preview failed: ' + err.message;
       }
     }
 

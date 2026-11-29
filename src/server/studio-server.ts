@@ -34,7 +34,12 @@ import {
   type GmailAssistantAgent,
 } from "../agents/gmail-assistant/agent.js";
 import { renderStudioHtml } from "./dashboard-html.js";
-import { InvalidCronExpressionError, parseCronExpression, type CronSchedule } from "./cron.js";
+import {
+  InvalidCronExpressionError,
+  parseCronExpression,
+  previewCronOccurrences,
+  type CronSchedule,
+} from "./cron.js";
 import type {
   StudioServerOptions,
   StudioStatusResponse,
@@ -712,6 +717,39 @@ export class StudioServer {
     // 12. Scheduler endpoints (GET /api/scheduler, POST /api/scheduler/start, POST /api/scheduler/stop)
     if (method === "GET" && pathname === "/api/scheduler") {
       this.sendJson(res, 200, { ok: true, status: this.schedulerStatus });
+      return;
+    }
+
+    // 12a. GET /api/scheduler/preview?schedule=…&count=… — upcoming cron occurrences
+    if (method === "GET" && pathname === "/api/scheduler/preview") {
+      const schedule = (parsedUrl.searchParams.get("schedule") ?? "").trim();
+      if (!schedule) {
+        this.sendJson(res, 400, {
+          ok: false,
+          error: "Missing schedule query parameter (a five-field cron expression).",
+        });
+        return;
+      }
+
+      const rawCount = parsedUrl.searchParams.get("count");
+      const count = rawCount === null ? 5 : Number(rawCount);
+      if (!Number.isInteger(count) || count < 1 || count > 50) {
+        this.sendJson(res, 400, { ok: false, error: "count must be an integer between 1 and 50." });
+        return;
+      }
+
+      try {
+        const occurrences = previewCronOccurrences(schedule, count).map((date) =>
+          date.toISOString(),
+        );
+        this.sendJson(res, 200, { ok: true, schedule, count: occurrences.length, occurrences });
+      } catch (err) {
+        if (err instanceof InvalidCronExpressionError) {
+          this.sendJson(res, 400, { ok: false, error: err.message });
+          return;
+        }
+        throw err;
+      }
       return;
     }
 

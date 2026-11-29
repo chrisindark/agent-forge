@@ -66,6 +66,12 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   with `400` before touching the running scheduler, the timer re-arms for the
   next true occurrence (`nextRunAt` never drifts), and the dashboard gained a
   cron field and badge.
+- **Cron occurrence preview** — `previewCronOccurrences(expression, count, from)`
+  and `GET /api/scheduler/preview` return the next occurrences (ISO, local
+  time) of a five-field cron expression without starting the scheduler, so
+  schedules are verifiable before they run; the dashboard gained a **Preview**
+  button that lists the next five runs. Invalid or impossible expressions and
+  an out-of-range `count` (`1`–`50`) return `400`.
 - **Studio shutdown drains in-flight runs** — `StudioServer.stop(timeoutMs = 10_000)`
   now waits (bounded) for scheduled and manual cleanup runs to settle before
   closing the SQLite store, so shutdown cannot fail a run's writes. Shutdown
@@ -99,7 +105,7 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 
 ### Changed
 
-- Hermetic suite grew from 44 tests in 7 files to **281 tests in 21 files**.
+- Hermetic suite grew from 44 tests in 7 files to **288 tests in 21 files**.
 - `npm run check` is now the documented aggregate gate
   (`typecheck && test && build && docs:check`).
 

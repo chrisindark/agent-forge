@@ -1188,6 +1188,7 @@ runs are visible. `POST /api/cleanup/run` persists events via
 | `POST /api/triage/orphans/reap` | Body `{ tenantId?, olderThanHours? }` — marks stale `running` runs as `failed` (`errorKind: "orphaned"`) and returns them in their new state. Idempotent per cutoff. |
 | `POST /api/triage/approve` | Body `{ tenantId?, messageId }` — approves a dry-run triage action, applying proposed labels and archiving to Gmail through the `apply_label` tool (so `TOOL_TIMEOUT_MS`, a one-mutation budget, and a re-checked approval gate apply). 409 when the record is no longer `dry_run`, 504 on tool timeout, 500 with a structured `code` on tool failure. |
 | `GET /api/scheduler` | Returns current background autonomous scheduler status (`running`, `intervalMinutes`, `schedule`, `nextRunAt`, `skippedRuns`, `lastSkippedAt`, `lastReport`). |
+| `GET /api/scheduler/preview?schedule=<expr>&count=<n>` | Validates a five-field cron expression without starting anything and returns its next `count` occurrences (`1`–`50`, default `5`) as ISO-8601 strings plus `count`. `400` for a missing, malformed, or impossible expression, or an out-of-range `count`. |
 | `POST /api/scheduler/start` | Body `{ schedule? \| intervalMinutes?, tenantId?, batchSize?, maxTotalMessages?, query?, dryRun?, allowArchiving? }` — starts autonomous recurring triage runner. A malformed or impossible `schedule` returns `400` and leaves any running scheduler untouched. |
 | `POST /api/scheduler/stop` | Stops the background autonomous triage scheduler. |
 
@@ -1230,6 +1231,12 @@ when the previous run is in flight. Expressions that can never fire (e.g.
 `0 0 30 2 *`) are rejected up front, and `nextAfter()` looks at most five years
 ahead.
 
+`GET /api/scheduler/preview?schedule=0+8+*+*+1-5&count=3` (or
+`previewCronOccurrences(expression, count, from)` directly) answers "when would
+this fire?" without starting the scheduler: it parses the expression and walks
+the same five-year horizon as `nextAfter`, returning ISO timestamps in local
+time order. The dashboard's **Preview** button renders the next five runs.
+
 ```ts
 export class CronSchedule {
   constructor(expression: string);
@@ -1240,6 +1247,7 @@ export class CronSchedule {
 
 export class InvalidCronExpressionError extends Error {}
 export function parseCronExpression(expression: string): CronSchedule;
+export function previewCronOccurrences(expression: string, count?: number, from?: Date): Date[];
 ```
 
 ### Studio CLI

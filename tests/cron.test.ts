@@ -3,6 +3,7 @@ import {
   CronSchedule,
   InvalidCronExpressionError,
   parseCronExpression,
+  previewCronOccurrences,
 } from "../src/server/cron.js";
 
 /** Local-time date helper so expectations are timezone-independent. */
@@ -95,5 +96,35 @@ describe("cron — matching and next occurrence", () => {
 
   it("returns null when the expression can never fire", () => {
     expect(new CronSchedule("0 0 30 2 *").nextAfter(at(2026, 1, 1))).toBeNull();
+  });
+});
+
+describe("cron — occurrence preview", () => {
+  it("returns the requested number of occurrences in ascending order", () => {
+    const occurrences = previewCronOccurrences("0 8 * * 1-5", 3, at(2026, 5, 8, 12, 0));
+    expect(occurrences).toEqual([
+      at(2026, 5, 11, 8, 0),
+      at(2026, 5, 12, 8, 0),
+      at(2026, 5, 13, 8, 0),
+    ]);
+  });
+
+  it("starts strictly after the given instant and defaults to five occurrences", () => {
+    const from = at(2026, 3, 1, 9, 0);
+    const occurrences = previewCronOccurrences("0 * * * *", undefined, from);
+    expect(occurrences).toHaveLength(5);
+    expect(occurrences[0]).toEqual(at(2026, 3, 1, 10, 0));
+    expect(occurrences[4]).toEqual(at(2026, 3, 1, 14, 0));
+  });
+
+  it("throws when the expression can never fire", () => {
+    expect(() => previewCronOccurrences("0 0 30 2 *", 3, at(2026, 1, 1))).toThrow(
+      InvalidCronExpressionError,
+    );
+  });
+
+  it("rejects a non-positive or fractional count", () => {
+    expect(() => previewCronOccurrences("* * * * *", 0)).toThrow(RangeError);
+    expect(() => previewCronOccurrences("* * * * *", 1.5)).toThrow(RangeError);
   });
 });

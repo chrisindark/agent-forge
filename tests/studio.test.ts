@@ -70,6 +70,9 @@ describe("Milestone 6 (M6) — Studio Server & Control Plane", () => {
     expect(html).toContain("add-account-dialog");
     expect(html).toContain("openAddAccountDialog");
     expect(html).toContain("/api/accounts");
+    // Cron preview: button, output slot, and its fetch wiring
+    expect(html).toContain("previewCron");
+    expect(html).toContain("cron-preview");
   });
 
   it("serves HTML with zero syntax errors in all embedded script blocks", async () => {
@@ -1232,6 +1235,68 @@ describe("Studio cron scheduler", () => {
     expect(status.intervalMinutes).toBe(30);
 
     server.stopScheduler();
+  });
+});
+
+describe("Studio cron preview", () => {
+  let server: StudioServer;
+  let serverUrl: string;
+  let dataDir: string;
+
+  beforeAll(async () => {
+    dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-cron-preview-"));
+    const testConfig = loadConfig({
+      GATEWAY_API_KEY: "test-gateway-key",
+      GATEWAY_URL: "http://localhost:8000",
+    });
+    server = new StudioServer({ port: 3847, config: testConfig, dataDir });
+    const info = await server.start();
+    serverUrl = info.url;
+  });
+
+  afterAll(async () => {
+    await server.stop();
+    const { rmSync } = await import("node:fs");
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const preview = (query: string) => fetch(`${serverUrl}/api/scheduler/preview?${query}`);
+
+  it("returns upcoming occurrences for a valid expression", async () => {
+    const res = await preview(`schedule=${encodeURIComponent("*/5 * * * *")}&count=3`);
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as any;
+    expect(data.ok).toBe(true);
+    expect(data.schedule).toBe("*/5 * * * *");
+    expect(data.count).toBe(3);
+    expect(data.occurrences).toHaveLength(3);
+
+    const times = (data.occurrences as string[]).map((iso) => new Date(iso).getTime());
+    expect(times[0]).toBeGreaterThan(Date.now());
+    for (const time of times) expect(new Date(time).getMinutes() % 5).toBe(0);
+    expect(times[1]).toBeGreaterThan(times[0]!);
+    expect(times[2]).toBeGreaterThan(times[1]!);
+
+    // Previewing must not start the scheduler.
+    expect(server.getSchedulerStatus().running).toBe(false);
+  });
+
+  it("rejects a missing or malformed expression with 400", async () => {
+    const missing = await preview("count=3");
+    expect(missing.status).toBe(400);
+    expect(((await missing.json()) as any).error).toContain("schedule");
+
+    const malformed = await preview(`schedule=${encodeURIComponent("not a cron")}`);
+    expect(malformed.status).toBe(400);
+    expect(((await malformed.json()) as any).error).toContain("Invalid cron expression");
+  });
+
+  it("validates the requested count", async () => {
+    for (const count of ["0", "-2", "1.5", "51", "many"]) {
+      const res = await preview(`schedule=${encodeURIComponent("* * * * *")}&count=${count}`);
+      expect(res.status, count).toBe(400);
+      expect(((await res.json()) as any).error).toContain("count");
+    }
   });
 });
 

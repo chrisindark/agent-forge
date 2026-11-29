@@ -213,3 +213,39 @@ export class CronSchedule {
 export function parseCronExpression(expression: string): CronSchedule {
   return new CronSchedule(expression);
 }
+
+/**
+ * Upcoming occurrences of a five-field cron expression, in local time.
+ *
+ * Starting strictly after `from`, walks the same five-year horizon as
+ * {@link CronSchedule.nextAfter}, so the result is shortest when the horizon
+ * cuts the series off. Throws {@link InvalidCronExpressionError} for a
+ * malformed expression or one that can never fire at all, and `RangeError`
+ * when `count` is not a positive integer.
+ */
+export function previewCronOccurrences(
+  expression: string,
+  count = 5,
+  from: Date = new Date(),
+): Date[] {
+  if (!Number.isInteger(count) || count < 1) {
+    throw new RangeError(`count must be a positive integer, got ${count}`);
+  }
+
+  const schedule = parseCronExpression(expression);
+  const occurrences: Date[] = [];
+  let cursor = new Date(from.getTime());
+  while (occurrences.length < count) {
+    const next = schedule.nextAfter(cursor);
+    if (!next) break;
+    occurrences.push(next);
+    cursor = next;
+  }
+
+  if (occurrences.length === 0) {
+    throw new InvalidCronExpressionError(
+      `Invalid cron expression "${schedule.expression}": it can never fire`,
+    );
+  }
+  return occurrences;
+}
