@@ -214,7 +214,11 @@ export function renderStudioHtml(): string {
           </div>
           <div id="scheduler-next-run" class="text-xs text-slate-400 font-mono">Next run: —</div>
         </div>
-        <div class="grid grid-cols-1 md:grid-cols-5 gap-3.5 items-end text-xs">
+        <div class="grid grid-cols-1 md:grid-cols-6 gap-3.5 items-end text-xs">
+          <div>
+            <label for="sched-cron" class="block font-medium text-slate-400 mb-1">Cron (overrides interval)</label>
+            <input type="text" id="sched-cron" placeholder="0 8 * * 1-5" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-emerald-500">
+          </div>
           <div>
             <label for="sched-interval" class="block font-medium text-slate-400 mb-1">Interval (Minutes)</label>
             <select id="sched-interval" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-emerald-500">
@@ -901,7 +905,7 @@ export function renderStudioHtml(): string {
 
         if (s.running) {
           badge.className = 'px-2 py-0.5 rounded text-[11px] font-mono border bg-emerald-500/10 text-emerald-400 border-emerald-500/20 animate-pulse';
-          badge.textContent = 'ACTIVE (every ' + s.intervalMinutes + 'm)';
+          badge.textContent = s.schedule ? 'ACTIVE (cron ' + s.schedule + ')' : 'ACTIVE (every ' + s.intervalMinutes + 'm)';
           toggleBtn.textContent = 'Stop Scheduler';
           toggleBtn.className = 'w-full bg-rose-600 hover:bg-rose-500 text-white font-medium px-4 py-2 rounded-lg text-xs transition';
           nextRunEl.textContent = 'Next run: ' + (s.nextRunAt ? s.nextRunAt.slice(11, 19) : '—');
@@ -929,6 +933,7 @@ export function renderStudioHtml(): string {
           await showAlert('Scheduler Stopped', 'Autonomous background triage scheduler was stopped.');
         } else {
           const intervalMinutes = parseInt(document.getElementById('sched-interval').value, 10) || 15;
+          const schedule = (document.getElementById('sched-cron')?.value || '').trim();
           const dryRun = document.getElementById('sched-mode').value === 'dry-run';
           const maxTotalMessages = parseInt(document.getElementById('sched-batch').value, 10) || 20;
           const allowArchiving = Boolean(document.getElementById('sched-archive')?.checked);
@@ -939,6 +944,7 @@ export function renderStudioHtml(): string {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               intervalMinutes,
+              schedule: schedule || undefined,
               dryRun,
               maxTotalMessages,
               allowArchiving,
@@ -946,8 +952,12 @@ export function renderStudioHtml(): string {
               accountId: tenantId
             })
           });
-          await res.json();
-          await showAlert('Scheduler Started', 'Background triage for ' + formatAccountLabel(tenantId) + ' will execute automatically every ' + intervalMinutes + ' minutes.');
+          const started = await res.json();
+          if (!res.ok) {
+            await showAlert('Scheduler Error', started.error || 'Could not start the scheduler.');
+            return;
+          }
+          await showAlert('Scheduler Started', 'Background triage for ' + formatAccountLabel(tenantId) + ' will execute ' + (schedule ? 'on cron ' + schedule + ' (local time).' : 'automatically every ' + intervalMinutes + ' minutes.'));
         }
         loadSchedulerStatus();
       } catch (err) {

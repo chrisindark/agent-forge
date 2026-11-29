@@ -107,7 +107,10 @@ export interface ApproveActionResult {
 }
 
 export interface StudioSchedulerOptions {
+  /** Fixed interval between runs. Ignored when `schedule` is given. */
   intervalMinutes?: number;
+  /** Five-field cron expression (local time), e.g. `"0 8 * * 1-5"`. */
+  schedule?: string;
   accountId?: string;
   tenantId?: string;
   batchSize?: number;
@@ -120,6 +123,8 @@ export interface StudioSchedulerOptions {
 export interface StudioSchedulerStatus {
   running: boolean;
   intervalMinutes: number;
+  /** Cron expression driving the scheduler, when one was configured. */
+  schedule?: string;
   tenantId: string;
   accountId: string;
   emailAddress?: string;

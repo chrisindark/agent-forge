@@ -34,6 +34,7 @@ import {
   type GmailAssistantAgent,
 } from "../agents/gmail-assistant/agent.js";
 import { renderStudioHtml } from "./dashboard-html.js";
+import { InvalidCronExpressionError, parseCronExpression, type CronSchedule } from "./cron.js";
 import type {
   StudioServerOptions,
   StudioStatusResponse,
@@ -123,6 +124,8 @@ export class StudioServer {
   private readonly inFlightRuns = new Set<Promise<unknown>>();
   /** Set once shutdown starts: no new cleanup run may begin. */
   private stopping = false;
+  /** Active cron expression; when set the scheduler arms timeouts, not an interval. */
+  private cronSchedule?: CronSchedule;
   private pendingOAuthStates = new Map<
     string,
     { accountId?: string; label?: string; redirectUri: string; createdAt: number }
@@ -714,8 +717,16 @@ export class StudioServer {
 
     if (method === "POST" && pathname === "/api/scheduler/start") {
       const body = (await this.readJsonBody(req)) as StudioSchedulerOptions;
-      const status = this.startScheduler(body);
-      this.sendJson(res, 200, { ok: true, status });
+      try {
+        const status = this.startScheduler(body);
+        this.sendJson(res, 200, { ok: true, status });
+      } catch (err) {
+        if (err instanceof InvalidCronExpressionError) {
+          this.sendJson(res, 400, { ok: false, error: err.message });
+          return;
+        }
+        throw err;
+      }
       return;
     }
 
@@ -864,7 +875,20 @@ export class StudioServer {
     this.sendJson(res, 200, { ok: true, tenant: tenantId, olderThanIso, reaped });
   }
 
+  /**
+   * Starts the autonomous runner. Pass either `intervalMinutes` (fixed delay,
+   * the default) or `schedule` (a five-field cron expression in local time).
+   * Throws {@link InvalidCronExpressionError} for a malformed `schedule`, or
+   * when a cron expression can never fire.
+   */
   startScheduler(opts?: StudioSchedulerOptions): StudioSchedulerStatus {
+    const cron = opts?.schedule?.trim() ? parseCronExpression(opts.schedule) : undefined;
+    if (cron && !cron.nextAfter(new Date())) {
+      throw new InvalidCronExpressionError(
+        `Invalid cron expression "${cron.expression}": it can never fire`,
+      );
+    }
+
     this.stopScheduler();
     const env = this.envFallback();
     const rawAccount =
@@ -889,24 +913,65 @@ export class StudioServer {
       dryRun: opts?.dryRun ?? this.schedulerStatus.dryRun,
       allowArchiving: opts?.allowArchiving ?? this.schedulerStatus.allowArchiving,
       lastRunAt: this.schedulerStatus.lastRunAt,
-      nextRunAt: new Date(Date.now() + (opts?.intervalMinutes ?? 15) * 60_000).toISOString(),
+      schedule: cron?.expression,
+      nextRunAt: cron
+        ? (cron.nextAfter(new Date())?.toISOString() ?? undefined)
+        : new Date(Date.now() + (opts?.intervalMinutes ?? 15) * 60_000).toISOString(),
     };
 
-    const intervalMs = this.schedulerStatus.intervalMinutes * 60_000;
-    this.schedulerTimer = setInterval(() => {
-      this.executeScheduledRun().catch((err) => {
-        console.error("[Studio Scheduler Error]:", err);
-      });
-    }, intervalMs);
+    if (cron) {
+      this.cronSchedule = cron;
+      this.scheduleCronTick();
+    } else {
+      this.cronSchedule = undefined;
+      const intervalMs = this.schedulerStatus.intervalMinutes * 60_000;
+      this.schedulerTimer = setInterval(() => {
+        this.executeScheduledRun().catch((err) => {
+          console.error("[Studio Scheduler Error]:", err);
+        });
+      }, intervalMs);
+    }
 
     return this.schedulerStatus;
   }
 
+  /**
+   * Arms one timer for the next cron occurrence (no interval accumulation, so
+   * clock drift and DST do not shift the schedule). Fires, then re-arms — even
+   * if the triggered run is still executing: the per-tenant guard skips that
+   * tick rather than stacking it.
+   */
+  private scheduleCronTick(): void {
+    const cron = this.cronSchedule;
+    if (!cron || !this.schedulerStatus.running) return;
+
+    const next = cron.nextAfter(new Date());
+    if (!next) {
+      this.schedulerStatus.nextRunAt = undefined;
+      this.schedulerStatus.running = false;
+      this.cronSchedule = undefined;
+      return;
+    }
+
+    this.schedulerStatus.nextRunAt = next.toISOString();
+    const delayMs = Math.max(0, next.getTime() - Date.now());
+    this.schedulerTimer = setTimeout(() => {
+      this.schedulerTimer = undefined;
+      if (this.schedulerStatus.running) {
+        this.executeScheduledRun().catch((err) => {
+          console.error("[Studio Scheduler Error]:", err);
+        });
+        this.scheduleCronTick();
+      }
+    }, delayMs);
+  }
+
   stopScheduler(): StudioSchedulerStatus {
     if (this.schedulerTimer) {
-      clearInterval(this.schedulerTimer);
+      clearTimeout(this.schedulerTimer);
       this.schedulerTimer = undefined;
     }
+    this.cronSchedule = undefined;
     this.schedulerStatus.running = false;
     this.schedulerStatus.nextRunAt = undefined;
     return this.schedulerStatus;
@@ -960,9 +1025,13 @@ export class StudioServer {
     this.activeRuns.set(tenantId, "scheduler");
 
     this.schedulerStatus.lastRunAt = new Date().toISOString();
-    this.schedulerStatus.nextRunAt = new Date(
-      Date.now() + this.schedulerStatus.intervalMinutes * 60_000,
-    ).toISOString();
+    // A cron schedule owns `nextRunAt` (recomputed by scheduleCronTick); only
+    // the fixed-interval mode advances it from the run itself.
+    if (!this.cronSchedule) {
+      this.schedulerStatus.nextRunAt = new Date(
+        Date.now() + this.schedulerStatus.intervalMinutes * 60_000,
+      ).toISOString();
+    }
 
     await this.trackRun(this.runScheduledCleanup(tenantId));
   }

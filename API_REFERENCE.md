@@ -1187,8 +1187,8 @@ runs are visible. `POST /api/cleanup/run` persists events via
 | `GET /api/triage/orphans?tenant=<id>&olderThanHours=<n>` | Runs stuck in `running` status whose `started_at` predates the cutoff (default 6h). Read-only detection. |
 | `POST /api/triage/orphans/reap` | Body `{ tenantId?, olderThanHours? }` — marks stale `running` runs as `failed` (`errorKind: "orphaned"`) and returns them in their new state. Idempotent per cutoff. |
 | `POST /api/triage/approve` | Body `{ tenantId?, messageId }` — approves a dry-run triage action, applying proposed labels and archiving to Gmail through the `apply_label` tool (so `TOOL_TIMEOUT_MS`, a one-mutation budget, and a re-checked approval gate apply). 409 when the record is no longer `dry_run`, 504 on tool timeout, 500 with a structured `code` on tool failure. |
-| `GET /api/scheduler` | Returns current background autonomous scheduler status (`running`, `intervalMinutes`, `nextRunAt`, `skippedRuns`, `lastSkippedAt`, `lastReport`). |
-| `POST /api/scheduler/start` | Body `{ intervalMinutes?, tenantId?, batchSize?, maxTotalMessages?, query?, dryRun?, allowArchiving? }` — starts autonomous recurring triage runner. |
+| `GET /api/scheduler` | Returns current background autonomous scheduler status (`running`, `intervalMinutes`, `schedule`, `nextRunAt`, `skippedRuns`, `lastSkippedAt`, `lastReport`). |
+| `POST /api/scheduler/start` | Body `{ schedule? \| intervalMinutes?, tenantId?, batchSize?, maxTotalMessages?, query?, dryRun?, allowArchiving? }` — starts autonomous recurring triage runner. A malformed or impossible `schedule` returns `400` and leaves any running scheduler untouched. |
 | `POST /api/scheduler/stop` | Stops the background autonomous triage scheduler. |
 
 The SSE tail polls the tenant DB every `ssePollMs` (default 1s) and follows
@@ -1210,6 +1210,37 @@ before closing the SQLite store, up to a bounded timeout, so shutdown never
 pulls the store out from under a run mid-write. Once shutdown begins no new run
 can start: a manual `POST /api/cleanup/run` returns `503`, and the scheduler
 stops before the drain.
+
+### Cron schedules
+
+`startScheduler({ schedule: "0 8 * * 1-5" })` (or `schedule` in the
+`POST /api/scheduler/start` body) runs on a five-field cron expression instead
+of a fixed interval. Expressions are `minute hour day-of-month month
+day-of-week`, evaluated in the **server's local timezone**, and support `*`,
+single values, `a-b` ranges, `,` lists, and `/step` (`*/15`, `0-30/10`, `5/20`).
+Day-of-week accepts `0`–`7`, where both `0` and `7` are Sunday. When both day
+fields are restricted, a day matches if *either* matches (Vixie cron); when one
+is `*`, only the other constrains the day. Seconds and `@daily`-style macros
+are not supported.
+
+There is no interval accumulation: the scheduler arms a single timeout for the
+next occurrence, so clock drift and DST do not shift the schedule, and
+`nextRunAt` is always the true next match. A tick is still skipped (not queued)
+when the previous run is in flight. Expressions that can never fire (e.g.
+`0 0 30 2 *`) are rejected up front, and `nextAfter()` looks at most five years
+ahead.
+
+```ts
+export class CronSchedule {
+  constructor(expression: string);
+  readonly expression: string;
+  matches(date: Date): boolean;
+  nextAfter(after: Date): Date | null;
+}
+
+export class InvalidCronExpressionError extends Error {}
+export function parseCronExpression(expression: string): CronSchedule;
+```
 
 ### Studio CLI
 

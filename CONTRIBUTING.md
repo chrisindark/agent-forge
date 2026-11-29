@@ -7,7 +7,7 @@ documentation-first structure — keep code and docs moving together.
 
 ```bash
 npm install
-npm test     # 270 hermetic tests; no gateway needed
+npm test     # 281 hermetic tests; no gateway needed
 ```
 
 ## Before you open a PR

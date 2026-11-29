@@ -1171,6 +1171,70 @@ describe("Studio per-tenant run guard", () => {
   }, 10_000);
 });
 
+describe("Studio cron scheduler", () => {
+  let server: StudioServer;
+  let serverUrl: string;
+  let dataDir: string;
+
+  beforeAll(async () => {
+    dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-cron-"));
+    const testConfig = loadConfig({
+      GATEWAY_API_KEY: "test-gateway-key",
+      GATEWAY_URL: "http://localhost:8000",
+    });
+    server = new StudioServer({ port: 3845, config: testConfig, dataDir });
+    const info = await server.start();
+    serverUrl = info.url;
+  });
+
+  afterAll(async () => {
+    await server.stop();
+    const { rmSync } = await import("node:fs");
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const startScheduler = (body: unknown) =>
+    fetch(`${serverUrl}/api/scheduler/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  it("starts on a cron expression and computes the next occurrence", async () => {
+    const res = await startScheduler({ schedule: "*/5 * * * *", tenantId: "personal" });
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as any;
+    expect(data.status.schedule).toBe("*/5 * * * *");
+    expect(data.status.running).toBe(true);
+
+    const next = new Date(data.status.nextRunAt);
+    expect(next.getTime()).toBeGreaterThan(Date.now());
+    expect(next.getSeconds()).toBe(0);
+    expect(next.getMinutes() % 5).toBe(0);
+
+    server.stopScheduler();
+    expect(server.getSchedulerStatus().nextRunAt).toBeUndefined();
+  });
+
+  it("rejects a malformed cron expression without disturbing the running scheduler", async () => {
+    server.startScheduler({ intervalMinutes: 30, tenantId: "personal" });
+
+    const res = await startScheduler({ schedule: "not a cron" });
+    expect(res.status).toBe(400);
+    const data = (await res.json()) as any;
+    expect(data.ok).toBe(false);
+    expect(String(data.error)).toContain("Invalid cron expression");
+
+    // The rejected request left the interval scheduler untouched.
+    const status = server.getSchedulerStatus();
+    expect(status.running).toBe(true);
+    expect(status.schedule).toBeUndefined();
+    expect(status.intervalMinutes).toBe(30);
+
+    server.stopScheduler();
+  });
+});
+
 describe("Studio shutdown drains in-flight runs", () => {
   let server: StudioServer;
   let dataDir: string;

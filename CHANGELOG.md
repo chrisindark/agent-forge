@@ -58,6 +58,14 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   `stop()` now aborts **and awaits** an in-flight manual `runOnce()` as well as
   the polling loop before releasing the tenant lock, and `start()` is refused
   while a manual iteration owns the runner.
+- **Cron scheduling in Studio** — `startScheduler({ schedule })` and
+  `POST /api/scheduler/start` accept a five-field cron expression (local time;
+  `*`, ranges, lists, steps, DOM/DOW OR semantics) instead of only a fixed
+  interval. A zero-dependency parser (`parseCronExpression`, `CronSchedule`,
+  `InvalidCronExpressionError`) rejects malformed or impossible expressions
+  with `400` before touching the running scheduler, the timer re-arms for the
+  next true occurrence (`nextRunAt` never drifts), and the dashboard gained a
+  cron field and badge.
 - **Studio shutdown drains in-flight runs** — `StudioServer.stop(timeoutMs = 10_000)`
   now waits (bounded) for scheduled and manual cleanup runs to settle before
   closing the SQLite store, so shutdown cannot fail a run's writes. Shutdown
@@ -91,7 +99,7 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 
 ### Changed
 
-- Hermetic suite grew from 44 tests in 7 files to **270 tests in 20 files**.
+- Hermetic suite grew from 44 tests in 7 files to **281 tests in 21 files**.
 - `npm run check` is now the documented aggregate gate
   (`typecheck && test && build && docs:check`).
 
