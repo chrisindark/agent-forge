@@ -68,6 +68,11 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   `.prettierrc.json` / `.prettierignore`; `npm run lint`, `lint:fix`, `format`,
   and `format:check`, with `lint` + `format:check` enforced in the CI
   `checks` job.
+- **Studio per-tenant run guard** — `POST /api/cleanup/run` and the Studio
+  scheduler now share an in-flight guard per tenant: a concurrent manual run
+  returns `409` instead of double-writing records and Gmail labels, and a
+  scheduler tick that fires while the tenant is busy is skipped and recorded
+  (`skippedRuns`, `lastSkippedAt`) rather than overlapping.
 - **Tool timeout cancellation** — `ToolExecutor` now passes each handler a
   `ctx.signal` linked to the run's signal and aborts it when the per-tool
   deadline fires, so gateway/Gmail/fetch I/O actually stops on a `timeout`
@@ -81,7 +86,7 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 
 ### Changed
 
-- Hermetic suite grew from 44 tests in 7 files to **267 tests in 20 files**.
+- Hermetic suite grew from 44 tests in 7 files to **269 tests in 20 files**.
 - `npm run check` is now the documented aggregate gate
   (`typecheck && test && build && docs:check`).
 

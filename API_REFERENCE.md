@@ -1187,13 +1187,23 @@ runs are visible. `POST /api/cleanup/run` persists events via
 | `GET /api/triage/orphans?tenant=<id>&olderThanHours=<n>` | Runs stuck in `running` status whose `started_at` predates the cutoff (default 6h). Read-only detection. |
 | `POST /api/triage/orphans/reap` | Body `{ tenantId?, olderThanHours? }` — marks stale `running` runs as `failed` (`errorKind: "orphaned"`) and returns them in their new state. Idempotent per cutoff. |
 | `POST /api/triage/approve` | Body `{ tenantId?, messageId }` — approves a dry-run triage action, applying proposed labels and archiving to Gmail through the `apply_label` tool (so `TOOL_TIMEOUT_MS`, a one-mutation budget, and a re-checked approval gate apply). 409 when the record is no longer `dry_run`, 504 on tool timeout, 500 with a structured `code` on tool failure. |
-| `GET /api/scheduler` | Returns current background autonomous scheduler status (`running`, `intervalMinutes`, `nextRunAt`, `lastReport`). |
+| `GET /api/scheduler` | Returns current background autonomous scheduler status (`running`, `intervalMinutes`, `nextRunAt`, `skippedRuns`, `lastSkippedAt`, `lastReport`). |
 | `POST /api/scheduler/start` | Body `{ intervalMinutes?, tenantId?, batchSize?, maxTotalMessages?, query?, dryRun?, allowArchiving? }` — starts autonomous recurring triage runner. |
 | `POST /api/scheduler/stop` | Stops the background autonomous triage scheduler. |
 
 The SSE tail polls the tenant DB every `ssePollMs` (default 1s) and follows
 the `run_events` rowid cursor, so events arrive regardless of which process
 emitted them. `server.stop()` closes all SSE clients and the poller.
+
+### One cleanup run per tenant
+
+`POST /api/cleanup/run` and the scheduler share a per-tenant in-flight guard:
+two runs against the same tenant would race the same SQLite DB, checkpoint, and
+Gmail account. A manual run started while the tenant is busy returns `409` with
+`{ ok: false, error }` and writes nothing. A scheduler tick that lands while
+the tenant is still running is *skipped*, not queued — it increments
+`skippedRuns` and stamps `lastSkippedAt` on the status. Tenants never block each
+other.
 
 ### Studio CLI
 

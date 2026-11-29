@@ -130,6 +130,9 @@ export interface StudioSchedulerStatus {
   allowArchiving: boolean;
   lastRunAt?: string;
   nextRunAt?: string;
+  /** Ticks skipped because the previous run was still executing. */
+  skippedRuns: number;
+  lastSkippedAt?: string;
   lastReport?: CleanupRunReport;
   lastError?: string;
 }

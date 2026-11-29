@@ -1039,3 +1039,134 @@ describe("Studio approval executes through the ToolExecutor", () => {
     failModify = false;
   });
 });
+
+describe("Studio per-tenant run guard", () => {
+  let server: StudioServer;
+  let serverUrl: string;
+  let dataDir: string;
+  /** When set, the Gmail message list call blocks until released. */
+  let holdMessages = false;
+  let onMessagesStarted: (() => void) | null = null;
+  let releaseMessages: (() => void) | null = null;
+
+  const runBody = JSON.stringify({ tenantId: "personal", maxTotalMessages: 1 });
+
+  beforeAll(async () => {
+    const { vi } = await import("vitest");
+    dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-guard-"));
+
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+
+      if (url.includes("/api/v1/health/")) return json({ status: "healthy" });
+      if (url.endsWith("/gmail/v1/users/me/profile")) {
+        return json({ emailAddress: "guard.user@gmail.com" });
+      }
+      if (url.includes("/gmail/v1/users/me/messages")) {
+        if (holdMessages) {
+          onMessagesStarted?.();
+          await new Promise<void>((resolve) => {
+            releaseMessages = resolve;
+          });
+        }
+        return json({ messages: [] });
+      }
+      return json({ ok: true });
+    }) as unknown as typeof fetch;
+
+    const testConfig = loadConfig({
+      GATEWAY_API_KEY: "test-gateway-key",
+      GATEWAY_URL: "http://localhost:8000",
+      GMAIL_ACCESS_TOKEN: "tok-guard",
+      GMAIL_REFRESH_TOKEN: "ref-guard",
+    });
+
+    server = new StudioServer({ port: 3841, config: testConfig, dataDir, fetchImpl: mockFetch });
+    const info = await server.start();
+    serverUrl = info.url;
+  });
+
+  afterAll(async () => {
+    await server.stop();
+    const { rmSync } = await import("node:fs");
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it("refuses a second cleanup run for the same tenant while one is in flight", async () => {
+    holdMessages = true;
+    const started = new Promise<void>((resolve) => {
+      onMessagesStarted = resolve;
+    });
+
+    const first = fetch(`${serverUrl}/api/cleanup/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: runBody,
+    });
+    await started;
+
+    const second = await fetch(`${serverUrl}/api/cleanup/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: runBody,
+    });
+    expect(second.status).toBe(409);
+    const payload = (await second.json()) as any;
+    expect(payload.ok).toBe(false);
+    expect(String(payload.error)).toContain("already in progress");
+
+    holdMessages = false;
+    releaseMessages?.();
+    onMessagesStarted = null;
+    releaseMessages = null;
+
+    expect((await first).status).toBe(200);
+
+    // The guard is released once the run settles.
+    const third = await fetch(`${serverUrl}/api/cleanup/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: runBody,
+    });
+    expect(third.status).toBe(200);
+  }, 10_000);
+
+  it("skips a scheduler tick while a run is executing and records the skip", async () => {
+    server.startScheduler({ intervalMinutes: 60, tenantId: "personal" });
+    const internals = server as unknown as { executeScheduledRun(): Promise<void> };
+
+    holdMessages = true;
+    const started = new Promise<void>((resolve) => {
+      onMessagesStarted = resolve;
+    });
+    const firstRun = internals.executeScheduledRun();
+    await started;
+
+    const before = server.getSchedulerStatus().skippedRuns;
+    await internals.executeScheduledRun();
+    const status = server.getSchedulerStatus();
+    expect(status.skippedRuns).toBe(before + 1);
+    expect(status.lastSkippedAt).toBeTypeOf("string");
+
+    // The skipped tick did not touch Gmail: the same tenancy is still busy, so a
+    // manual run is refused rather than racing the scheduled one.
+    const manual = await fetch(`${serverUrl}/api/cleanup/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: runBody,
+    });
+    expect(manual.status).toBe(409);
+
+    holdMessages = false;
+    releaseMessages?.();
+    onMessagesStarted = null;
+    releaseMessages = null;
+    await firstRun;
+    server.stopScheduler();
+  }, 10_000);
+});

@@ -113,6 +113,12 @@ export class StudioServer {
   private sseClients = new Set<SseClient>();
   private sseTimer?: NodeJS.Timeout;
   private schedulerTimer?: NodeJS.Timeout;
+  /**
+   * Tenants with a cleanup run in flight, and which surface started it. Both
+   * the scheduler and `POST /api/cleanup/run` share it: two runs against one
+   * tenant would race the same SQLite DB, checkpoint, and Gmail account.
+   */
+  private readonly activeRuns = new Map<string, "scheduler" | "manual">();
   private pendingOAuthStates = new Map<
     string,
     { accountId?: string; label?: string; redirectUri: string; createdAt: number }
@@ -121,6 +127,7 @@ export class StudioServer {
   private schedulerStatus: StudioSchedulerStatus = {
     running: false,
     intervalMinutes: 15,
+    skippedRuns: 0,
     tenantId: "personal",
     accountId: "personal",
     batchSize: 10,
@@ -523,7 +530,17 @@ export class StudioServer {
         return;
       }
 
+      // One run per tenant: a second concurrent run would double-write the same
+      // records and Gmail labels. Ask the caller to retry when it finishes.
+      if (this.activeRuns.has(tenantId)) {
+        this.sendJson(res, 409, {
+          ok: false,
+          error: `A cleanup run for tenant "${tenantId}" is already in progress (${this.activeRuns.get(tenantId)}).`,
+        });
+        return;
+      }
       const traceSink = this.tracer.createSink(`studio-${Date.now()}`);
+      this.activeRuns.set(tenantId, "manual");
 
       try {
         const report = await agent.cleanupInbox(
@@ -555,6 +572,8 @@ export class StudioServer {
           ok: false,
           error: err instanceof Error ? err.message : String(err),
         });
+      } finally {
+        this.activeRuns.delete(tenantId);
       }
       return;
     }
@@ -838,6 +857,8 @@ export class StudioServer {
     this.schedulerStatus = {
       running: true,
       intervalMinutes: Math.max(1, opts?.intervalMinutes ?? this.schedulerStatus.intervalMinutes),
+      skippedRuns: this.schedulerStatus.skippedRuns,
+      lastSkippedAt: this.schedulerStatus.lastSkippedAt,
       tenantId,
       accountId: tenantId,
       emailAddress: creds.emailAddress,
@@ -876,12 +897,23 @@ export class StudioServer {
 
   private async executeScheduledRun(): Promise<void> {
     if (!this.schedulerStatus.running) return;
+    const tenantId = this.schedulerStatus.tenantId;
+
+    // A run that outlives its interval must not stack on itself (or on a manual
+    // Studio run for the same tenant): skip this tick and record it.
+    if (this.activeRuns.has(tenantId)) {
+      this.schedulerStatus.skippedRuns += 1;
+      this.schedulerStatus.lastSkippedAt = new Date().toISOString();
+      return;
+    }
+    this.activeRuns.set(tenantId, "scheduler");
+
     this.schedulerStatus.lastRunAt = new Date().toISOString();
     this.schedulerStatus.nextRunAt = new Date(
       Date.now() + this.schedulerStatus.intervalMinutes * 60_000,
     ).toISOString();
 
-    const { agent, creds } = this.createAgentForAccount(this.schedulerStatus.tenantId);
+    const { agent, creds } = this.createAgentForAccount(tenantId);
     if (creds.emailAddress) {
       this.schedulerStatus.emailAddress = creds.emailAddress;
     }
@@ -890,7 +922,7 @@ export class StudioServer {
     try {
       const report = await agent.cleanupInbox(
         {
-          tenantId: this.schedulerStatus.tenantId,
+          tenantId,
           store: this.store,
           batchSize: this.schedulerStatus.batchSize,
           maxTotalMessages: this.schedulerStatus.maxTotalMessages,
@@ -909,6 +941,8 @@ export class StudioServer {
       this.schedulerStatus.lastError = undefined;
     } catch (err) {
       this.schedulerStatus.lastError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.activeRuns.delete(tenantId);
     }
   }
 
