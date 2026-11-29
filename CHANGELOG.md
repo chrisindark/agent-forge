@@ -58,6 +58,11 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   `stop()` now aborts **and awaits** an in-flight manual `runOnce()` as well as
   the polling loop before releasing the tenant lock, and `start()` is refused
   while a manual iteration owns the runner.
+- **Studio shutdown drains in-flight runs** — `StudioServer.stop(timeoutMs = 10_000)`
+  now waits (bounded) for scheduled and manual cleanup runs to settle before
+  closing the SQLite store, so shutdown cannot fail a run's writes. Shutdown
+  also refuses new work: `POST /api/cleanup/run` returns `503` and the
+  scheduler stops instead of starting another run.
 - **Daemon event sinks** — the previously parsed-but-inert `daemon --events=`
   flag now works: `DaemonOptions.eventSinks` receives each iteration's
   `AgentEvent` envelope stream, and the CLI builds them from `sqlite`
@@ -86,7 +91,7 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 
 ### Changed
 
-- Hermetic suite grew from 44 tests in 7 files to **269 tests in 20 files**.
+- Hermetic suite grew from 44 tests in 7 files to **270 tests in 20 files**.
 - `npm run check` is now the documented aggregate gate
   (`typecheck && test && build && docs:check`).
 

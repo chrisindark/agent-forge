@@ -1170,3 +1170,88 @@ describe("Studio per-tenant run guard", () => {
     server.stopScheduler();
   }, 10_000);
 });
+
+describe("Studio shutdown drains in-flight runs", () => {
+  let server: StudioServer;
+  let dataDir: string;
+  let stopped = false;
+  /** When set, the Gmail message list call blocks until released. */
+  let onMessagesStarted: (() => void) | null = null;
+  let releaseMessages: (() => void) | null = null;
+
+  beforeAll(async () => {
+    const { vi } = await import("vitest");
+    dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-drain-"));
+
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      const json = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+
+      if (url.includes("/api/v1/health/")) return json({ status: "healthy" });
+      if (url.endsWith("/gmail/v1/users/me/profile")) {
+        return json({ emailAddress: "drain.user@gmail.com" });
+      }
+      if (url.includes("/gmail/v1/users/me/messages")) {
+        onMessagesStarted?.();
+        await new Promise<void>((resolve) => {
+          releaseMessages = resolve;
+        });
+        return json({ messages: [] });
+      }
+      return json({ ok: true });
+    }) as unknown as typeof fetch;
+
+    const testConfig = loadConfig({
+      GATEWAY_API_KEY: "test-gateway-key",
+      GATEWAY_URL: "http://localhost:8000",
+      GMAIL_ACCESS_TOKEN: "tok-drain",
+      GMAIL_REFRESH_TOKEN: "ref-drain",
+    });
+
+    server = new StudioServer({ port: 3843, config: testConfig, dataDir, fetchImpl: mockFetch });
+    await server.start();
+  });
+
+  afterAll(async () => {
+    if (!stopped) await server.stop();
+    const { rmSync } = await import("node:fs");
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it("waits for an in-flight scheduled run before closing the store", async () => {
+    server.startScheduler({ intervalMinutes: 60, tenantId: "personal" });
+    const internals = server as unknown as { executeScheduledRun(): Promise<void> };
+
+    const started = new Promise<void>((resolve) => {
+      onMessagesStarted = resolve;
+    });
+    const run = internals.executeScheduledRun();
+    await started;
+
+    let shutdownFinished = false;
+    const shutdown = server.stop().then(() => {
+      shutdownFinished = true;
+    });
+    stopped = true;
+
+    // The run is parked inside Gmail, so shutdown must still be waiting on it.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(shutdownFinished).toBe(false);
+
+    onMessagesStarted = null;
+    releaseMessages?.();
+    releaseMessages = null;
+
+    await run;
+    await shutdown;
+
+    // The run completed against a live store rather than failing on a closed one.
+    expect(shutdownFinished).toBe(true);
+    expect(server.getSchedulerStatus().lastError).toBeUndefined();
+    expect(server.getSchedulerStatus().lastReport).toBeDefined();
+  }, 10_000);
+});

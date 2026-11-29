@@ -119,6 +119,10 @@ export class StudioServer {
    * tenant would race the same SQLite DB, checkpoint, and Gmail account.
    */
   private readonly activeRuns = new Map<string, "scheduler" | "manual">();
+  /** Runs still executing; `stop()` drains these before closing the store. */
+  private readonly inFlightRuns = new Set<Promise<unknown>>();
+  /** Set once shutdown starts: no new cleanup run may begin. */
+  private stopping = false;
   private pendingOAuthStates = new Map<
     string,
     { accountId?: string; label?: string; redirectUri: string; createdAt: number }
@@ -215,7 +219,14 @@ export class StudioServer {
     });
   }
 
-  async stop(): Promise<void> {
+  /**
+   * Stops the scheduler, ends live SSE streams, waits up to `timeoutMs` for
+   * in-flight cleanup runs to settle, then closes the store and the listener.
+   * Runs are drained first because they write to the SQLite store: closing it
+   * under a running cleanup would fail its writes and leave a partial run.
+   */
+  async stop(timeoutMs = 10_000): Promise<void> {
+    this.stopping = true;
     this.stopScheduler();
     // Close SSE clients and stop the tail poller before shutting down.
     if (this.sseTimer) {
@@ -230,6 +241,8 @@ export class StudioServer {
       }
     }
     this.sseClients.clear();
+
+    await this.awaitInFlightRuns(timeoutMs);
 
     this.store.close();
     return new Promise((resolvePromise) => {
@@ -530,6 +543,12 @@ export class StudioServer {
         return;
       }
 
+      // Shutdown has begun: the store is about to close, so refuse new work.
+      if (this.stopping) {
+        this.sendJson(res, 503, { ok: false, error: "Studio is shutting down." });
+        return;
+      }
+
       // One run per tenant: a second concurrent run would double-write the same
       // records and Gmail labels. Ask the caller to retry when it finishes.
       if (this.activeRuns.has(tenantId)) {
@@ -543,27 +562,29 @@ export class StudioServer {
       this.activeRuns.set(tenantId, "manual");
 
       try {
-        const report = await agent.cleanupInbox(
-          {
-            tenantId,
-            store: this.store,
-            batchSize,
-            maxTotalMessages,
-            query,
-            dryRun,
-            allowArchiving,
-            resumeFromCheckpoint: resume,
-            delayBetweenBatchesMs: delayMs,
-          },
-          {
-            onEvent: (event) => {
-              traceSink(event);
+        const report = await this.trackRun(
+          agent.cleanupInbox(
+            {
+              tenantId,
+              store: this.store,
+              batchSize,
+              maxTotalMessages,
+              query,
+              dryRun,
+              allowArchiving,
+              resumeFromCheckpoint: resume,
+              delayBetweenBatchesMs: delayMs,
             },
-            // Persist the run's AgentEvents so they appear in Studio history
-            // and on the SSE stream (SQLite is the single event source of truth).
-            onAgentEvent: createStoreEventSink(this.store),
-            tenantId,
-          },
+            {
+              onEvent: (event) => {
+                traceSink(event);
+              },
+              // Persist the run's AgentEvents so they appear in Studio history
+              // and on the SSE stream (SQLite is the single event source of truth).
+              onAgentEvent: createStoreEventSink(this.store),
+              tenantId,
+            },
+          ),
         );
 
         this.sendJson(res, 200, { ok: report.ok, report });
@@ -895,8 +916,38 @@ export class StudioServer {
     return { ...this.schedulerStatus };
   }
 
+  /**
+   * Registers a cleanup run so `stop()` can drain it. The entry is removed as
+   * soon as the run settles, so the set only ever holds live work.
+   */
+  private trackRun<T>(run: Promise<T>): Promise<T> {
+    const tracked = run.finally(() => {
+      this.inFlightRuns.delete(tracked);
+    });
+    this.inFlightRuns.add(tracked);
+    return tracked;
+  }
+
+  /** Waits for tracked runs to settle, giving up after `timeoutMs`. */
+  private async awaitInFlightRuns(timeoutMs: number): Promise<void> {
+    if (this.inFlightRuns.size === 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<void>((resolveTimeout) => {
+      timer = setTimeout(resolveTimeout, timeoutMs);
+      timer.unref();
+    });
+    try {
+      // allSettled: a failed run is reported through its own surface, not by
+      // making shutdown throw. The snapshot is taken now; the scheduler is
+      // already stopped, so no new run can join.
+      await Promise.race([Promise.allSettled([...this.inFlightRuns]), timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   private async executeScheduledRun(): Promise<void> {
-    if (!this.schedulerStatus.running) return;
+    if (!this.schedulerStatus.running || this.stopping) return;
     const tenantId = this.schedulerStatus.tenantId;
 
     // A run that outlives its interval must not stack on itself (or on a manual
@@ -913,6 +964,11 @@ export class StudioServer {
       Date.now() + this.schedulerStatus.intervalMinutes * 60_000,
     ).toISOString();
 
+    await this.trackRun(this.runScheduledCleanup(tenantId));
+  }
+
+  /** Executes one scheduled cleanup. The caller has already claimed `activeRuns`. */
+  private async runScheduledCleanup(tenantId: string): Promise<void> {
     const { agent, creds } = this.createAgentForAccount(tenantId);
     if (creds.emailAddress) {
       this.schedulerStatus.emailAddress = creds.emailAddress;
@@ -934,7 +990,7 @@ export class StudioServer {
         {
           onEvent: (event) => traceSink(event),
           onAgentEvent: createStoreEventSink(this.store),
-          tenantId: this.schedulerStatus.tenantId,
+          tenantId,
         },
       );
       this.schedulerStatus.lastReport = report;

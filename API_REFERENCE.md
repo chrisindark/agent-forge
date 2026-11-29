@@ -1151,7 +1151,7 @@ export interface StudioStatusResponse {
 export class StudioServer {
   constructor(opts?: StudioServerOptions);
   start(): Promise<{ port: number; host: string; url: string }>;
-  stop(): Promise<void>;
+  stop(timeoutMs?: number): Promise<void>;
   startScheduler(opts?: StudioSchedulerOptions): StudioSchedulerStatus;
   stopScheduler(): StudioSchedulerStatus;
   getSchedulerStatus(): StudioSchedulerStatus;
@@ -1204,6 +1204,12 @@ Gmail account. A manual run started while the tenant is busy returns `409` with
 the tenant is still running is *skipped*, not queued — it increments
 `skippedRuns` and stamps `lastSkippedAt` on the status. Tenants never block each
 other.
+
+`server.stop(timeoutMs = 10_000)` drains in-flight runs (scheduled or manual)
+before closing the SQLite store, up to a bounded timeout, so shutdown never
+pulls the store out from under a run mid-write. Once shutdown begins no new run
+can start: a manual `POST /api/cleanup/run` returns `503`, and the scheduler
+stops before the drain.
 
 ### Studio CLI
 
