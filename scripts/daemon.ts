@@ -168,6 +168,9 @@ async function main(): Promise<void> {
           `scanned=${report.totalScanned}, processed=${report.totalProcessed}, skipped=${report.totalSkipped}, ` +
           `tokens=${report.usage.total_tokens.toLocaleString()}`,
       );
+      if (!report.ok && report.error) {
+        console.error(`[daemon] Cycle #${iteration} error: ${report.error}`);
+      }
     },
     onError: (err, iteration) => {
       console.error(`[daemon] Error during cycle #${iteration}:`, err.message);
@@ -195,6 +198,13 @@ async function main(): Promise<void> {
 
   try {
     await daemon.start(opts.once);
+    // --once is the system-cron/systemd hook: a failed cycle must fail the
+    // process so the orchestrator sees it instead of a silent exit 0.
+    if (opts.once && daemon.getStatus().failedRuns > 0) {
+      const status = daemon.getStatus();
+      console.error(`[daemon] Single cycle failed: ${status.lastError ?? "unknown error"}`);
+      process.exitCode = 1;
+    }
   } catch (err) {
     console.error("[daemon] Fatal daemon error:", err instanceof Error ? err.message : String(err));
     await daemon.stop();

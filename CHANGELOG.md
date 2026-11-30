@@ -128,9 +128,16 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   repo. `tests/package-metadata.test.ts` guards those invariants, including that
   any future `bin` entry resolves into `dist/` rather than TypeScript sources.
 
+### Fixed
+
+- **`daemon --once` fails closed** — a single-cycle run that ends in a failed cycle
+  now prints the structured error and exits `1` instead of exiting `0`, so cron and
+  systemd can see the failure. Found in a live dry-run with the gateway down; the
+  successful path still exits `0`.
+
 ### Changed
 
-- Hermetic suite grew from 44 tests in 7 files to **292 tests in 21 files**.
+- Hermetic suite grew from 44 tests in 7 files to **303 tests in 22 files**.
 - `npm run check` is now the documented aggregate gate
   (`typecheck && test && build && docs:check`).
 

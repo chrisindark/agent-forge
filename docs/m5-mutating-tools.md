@@ -1,9 +1,10 @@
 # M5 Gateway Mutating Tools — Design & Contract
 
 **Status:** Design only. Implementation is blocked on the Echo Gate v2 request/response
-shapes (see [Blocking contract](#3-blocking-contract-every-tool-must-settle) below).
-Nothing in this document ships behavior; it records the gates a gateway write tool must
-pass before it can be registered.
+shapes (see [Blocking contract](#3-blocking-contract-every-tool-must-settle) below); only
+`create_api_key`'s provisioning route is documented in the repo so far. Nothing in this
+document ships behavior; it records the gates a gateway write tool must pass before it
+can be registered.
 
 Related: [`limitations.md`](./limitations.md) (Deferred Capabilities), [`ROADMAP.md`](./ROADMAP.md)
 (v2 mutating toolset), [`SECURITY.md`](../SECURITY.md) (approval gates), ADR
@@ -58,10 +59,25 @@ invent paths or fields: read the gateway's OpenAPI/contract doc or the echo-gate
 
 | Tool | Method + path | Required body | Success response | Error codes | Idempotent? |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `create_api_key` | _unknown_ | _unknown_ | _unknown_ | _unknown_ | No |
+| `create_api_key` | `POST /api/v1/admin/api-keys/` (confirmed in [`authentication.md`](./authentication.md); admin-key auth) | tenant + user (field names unconfirmed) | one-time key with `eg_` prefix; envelope unconfirmed | _unknown_ | No |
 | `revoke_api_key` | _unknown_ | _unknown_ | _unknown_ | _unknown_ | Yes |
 | `queue_evaluation` | _unknown_ | _unknown_ | _unknown_ | _unknown_ | No |
 | `calculate_costs` | _unknown_ | _unknown_ | _unknown_ | _unknown_ | Yes (if pure) |
+
+### Capturing the rest
+
+The local gateway was unreachable when this was last checked
+(`echo-gate.echo-gate.orb.local` did not resolve), so the remaining rows cannot be
+filled from this machine. With it running, the authoritative source is its schema:
+
+```bash
+curl -s "$GATEWAY_URL/openapi.json" \
+  | jq '.paths | with_entries(select(.key | test("api-key|evaluat|cost")))'
+```
+
+If `/openapi.json` is not exposed, read the route modules in the echo-gate repo. Record
+what you find in the table above before writing any handler, and note the gateway
+version/commit the shapes came from.
 
 Questions to answer per tool:
 

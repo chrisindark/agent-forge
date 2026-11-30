@@ -1073,6 +1073,11 @@ fatal). `scripts/daemon.ts --events=<sqlite|stderr|off>` builds those sinks, so 
 daemon persists run events to the tenant `run_events` table by default, exactly
 like `scripts/cleanup-inbox.ts`.
 
+`scripts/daemon.ts --once` is the system-cron/systemd hook, so it reports the cycle
+through its exit status: a failed cycle prints the structured `report.error` plus the
+runner's last error and exits `1`. Continuous mode keeps running after a failed cycle
+and backs off instead.
+
 ```ts
 export type DaemonState = "idle" | "running" | "sleeping" | "stopping" | "stopped";
 
