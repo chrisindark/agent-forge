@@ -419,6 +419,50 @@ describe("Gmail Assistant DaemonRunner (Phase 8B)", () => {
     expect(daemon.getStatus().state).toBe("stopped");
   });
 
+  it("rejects an invalid or never-firing cron schedule in the constructor", () => {
+    expect(() => new DaemonRunner(mockAgent, { dataDir: tempDir, schedule: "not a cron" })).toThrow(
+      /Invalid cron expression/,
+    );
+
+    expect(() => new DaemonRunner(mockAgent, { dataDir: tempDir, schedule: "0 0 30 2 *" })).toThrow(
+      /can never fire/,
+    );
+  });
+
+  it("runs on a cron schedule and reports the next occurrence", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 0, 15, 10, 30, 20)); // local time
+    try {
+      const daemon = new DaemonRunner(mockAgent, {
+        dataDir: tempDir,
+        tenantId: "cron-tenant",
+        schedule: "*/15 * * * *",
+      });
+
+      const loop = daemon.start();
+      await vi.advanceTimersByTimeAsync(10);
+
+      let status = daemon.getStatus();
+      expect(status.schedule).toBe("*/15 * * * *");
+      expect(status.iteration).toBe(1);
+      expect(status.state).toBe("sleeping");
+      expect(status.nextRunAt).toBe(new Date(2026, 0, 15, 10, 45).toISOString());
+
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+
+      status = daemon.getStatus();
+      expect(status.iteration).toBe(2);
+      expect(status.state).toBe("sleeping");
+      expect(status.nextRunAt).toBe(new Date(2026, 0, 15, 11, 0).toISOString());
+
+      await daemon.stop();
+      await loop;
+      expect(daemon.getStatus().state).toBe("stopped");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("constructs via factory createDaemonRunner", () => {
     const daemon = createDaemonRunner(mockAgent, {
       dataDir: tempDir,

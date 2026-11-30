@@ -136,7 +136,7 @@
       "id": "daemon-runner",
       "readmeCapability": "Continuous daemon runner:",
       "doc": "README.md",
-      "claim": "Interval polling with exponential backoff, tenant lockfile, and cooperative shutdown.",
+      "claim": "Interval or five-field cron scheduling with exponential backoff, tenant lockfile, and cooperative shutdown.",
       "source": "src/agents/gmail-assistant/daemon.ts",
       "export": "DaemonRunner",
       "test": "tests/daemon.test.ts",

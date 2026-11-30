@@ -6,6 +6,7 @@
  * M4–M6: evals, Gmail assistant, Studio control plane.
  */
 export * from "./core/types.js";
+export * from "./core/cron.js";
 export * from "./core/config.js";
 export * from "./core/errors.js";
 export * from "./core/tools/registry.js";

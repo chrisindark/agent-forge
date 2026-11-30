@@ -18,7 +18,7 @@ npm test                  # hermetic; works with no gateway at all
 | Command | What it does | Needs gateway? |
 | --- | --- | --- |
 | `npm run typecheck` | `tsc -p tsconfig.json` over `src`, `tests`, `vitest.config.ts` — type-only, `noEmit` | no |
-| `npm test` | `vitest run` (21 files / 290 tests, hermetic) | no |
+| `npm test` | `vitest run` (21 files / 292 tests, hermetic) | no |
 | `npm run test:watch` | vitest in watch mode | no |
 | `npm run test:coverage` | vitest with `@vitest/coverage-v8` | no |
 | `npm run coverage:check` | compares the last coverage summary against `scripts/coverage-thresholds.mjs` | no |

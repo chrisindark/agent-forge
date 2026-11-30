@@ -82,6 +82,17 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   connection. Without this, a cleanup run that outlived Studio's drain timeout
   resumed against a newly opened database that shutdown never closed and
   reported success. The drain-timeout path now has direct test coverage.
+- **Cron scheduling in the daemon** — `DaemonOptions.schedule` (and
+  `npm run daemon -- --schedule="0 8 * * 1-5"`) runs the continuous runner on the
+  same five-field cron expressions Studio accepts, in local time, instead of a
+  fixed interval. The loop waits for the next true occurrence (no interval
+  accumulation), `DaemonStatus.schedule` reports the expression in effect, and
+  malformed or never-firing expressions fail fast in the constructor with
+  `InvalidCronExpressionError`. Error backoff can delay an occurrence but never
+  advances it, and waits beyond `setTimeout`'s ~24.8-day ceiling are chunked.
+  `--interval` and `--schedule` are mutually exclusive. The parser moved to
+  `src/core/cron.ts` (still exported from the package root) so the daemon does
+  not depend on the server layer.
 - **Daemon event sinks** — the previously parsed-but-inert `daemon --events=`
   flag now works: `DaemonOptions.eventSinks` receives each iteration's
   `AgentEvent` envelope stream, and the CLI builds them from `sqlite`
@@ -110,7 +121,7 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 
 ### Changed
 
-- Hermetic suite grew from 44 tests in 7 files to **290 tests in 21 files**.
+- Hermetic suite grew from 44 tests in 7 files to **292 tests in 21 files**.
 - `npm run check` is now the documented aggregate gate
   (`typecheck && test && build && docs:check`).
 

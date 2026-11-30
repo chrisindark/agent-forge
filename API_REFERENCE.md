@@ -1041,7 +1041,19 @@ as `run.started` / `llm.call` / `run.finished` envelope events.
 
 ## Continuous service daemon (Phase 8B)
 
-The daemon runner (`src/agents/gmail-assistant/daemon.ts` and `scripts/daemon.ts`) enables autonomous, interval-based inbox triage in headless environments (e.g. systemd, launchd, Docker, cron) with single-instance lockfile enforcement and cooperative lifecycle management.
+The daemon runner (`src/agents/gmail-assistant/daemon.ts` and `scripts/daemon.ts`) enables autonomous, interval- or cron-scheduled inbox triage in headless environments (e.g. systemd, launchd, Docker, cron) with single-instance lockfile enforcement and cooperative lifecycle management.
+
+Set `schedule` (or `scripts/daemon.ts --schedule="0 8 * * 1-5"`) to run on the same
+five-field cron expressions Studio accepts, evaluated in the process's local
+timezone: `minute hour day-of-month month day-of-week`, supporting `*`, single
+values, `a-b` ranges, `,` lists, and `/step`. The loop arms one wait for the next
+occurrence — no interval accumulation, and `nextRunAt` is always the true next
+match. Malformed expressions and expressions that can never fire throw
+`InvalidCronExpressionError` from the constructor. Waits longer than ~24.8 days
+are chunked so they cannot overflow `setTimeout`, and repeated failures push the
+next wait out to `backoffOnErrorMs` without ever shortening it. `--interval` and
+`--schedule` are mutually exclusive on the CLI; with a schedule, `intervalMs` is
+reported but unused.
 A per-runner overlap guard keeps at most one triage iteration in flight: a second
 `start()` attaches to the live loop instead of resolving early, `start()` during
 shutdown and `runOnce()` against a `running`/`sleeping`/`stopping` daemon are
@@ -1062,7 +1074,8 @@ export type DaemonState = "idle" | "running" | "sleeping" | "stopping" | "stoppe
 
 export interface DaemonOptions {
   tenantId?: string;               // default: "personal"
-  intervalMs?: number;             // polling interval in ms (default: 300,000 = 5m)
+  intervalMs?: number;             // polling interval in ms (default: 300,000 = 5m; ignored with schedule)
+  schedule?: string;               // five-field cron expression in local time
   batchSize?: number;              // messages per page (default: 20)
   maxTotalMessages?: number;       // messages per cycle (default: 50)
   query?: string;                  // search query (default: "label:INBOX")
@@ -1089,6 +1102,7 @@ export interface DaemonStatus {
   tenantId: string;
   dryRun: boolean;
   intervalMs: number;
+  schedule?: string;
   iteration: number;
   totalRuns: number;
   successfulRuns: number;

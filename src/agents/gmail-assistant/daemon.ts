@@ -2,7 +2,8 @@
  * Continuous / Cron Polling Service Daemon for Gmail Assistant — Phase 8B.
  *
  * Implements unattended background execution:
- * - Configurable interval polling (default 5m) with exponential backoff on errors.
+ * - Configurable interval polling (default 5m) or a five-field cron schedule, with
+ *   exponential backoff on errors.
  * - Single-instance file lock to prevent concurrent daemon processes per tenant.
  * - Overlap guard: at most one triage iteration runs at a time inside a runner, so manual
  *   runOnce() calls cannot interleave with the polling loop.
@@ -12,6 +13,11 @@
  */
 import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
+import {
+  parseCronExpression,
+  InvalidCronExpressionError,
+  type CronSchedule,
+} from "../../core/cron.js";
 import type { AgentEventSink } from "../../core/tracing/events.js";
 import type { GmailAssistantAgent } from "./agent.js";
 import type { CleanupRunReport, InboxCleanupOptions } from "./cleanup-runner.js";
@@ -23,8 +29,17 @@ export type DaemonState = "idle" | "running" | "sleeping" | "stopping" | "stoppe
 export interface DaemonOptions {
   /** Tenant identifier for database and lockfile segregation (default: "personal"). */
   tenantId?: string;
-  /** Polling interval between cleanup batches in milliseconds (default: 300,000ms = 5 minutes). */
+  /**
+   * Polling interval between cleanup batches in milliseconds (default: 300,000ms = 5 minutes).
+   * Ignored when `schedule` is set.
+   */
   intervalMs?: number;
+  /**
+   * Five-field cron expression (`minute hour day-of-month month day-of-week`) in the
+   * process's local timezone. When set, the loop waits for the next occurrence instead
+   * of `intervalMs`; malformed or never-firing expressions are rejected in the constructor.
+   */
+  schedule?: string;
   /** Batch size per page (1 to 50, default: 20). */
   batchSize?: number;
   /** Maximum total messages to process per iteration before sleeping (default: 50). */
@@ -74,6 +89,8 @@ export interface DaemonStatus {
   tenantId: string;
   dryRun: boolean;
   intervalMs: number;
+  /** Cron expression in effect, when the runner is schedule-driven. */
+  schedule?: string;
   iteration: number;
   totalRuns: number;
   successfulRuns: number;
@@ -108,6 +125,9 @@ export class DaemonBusyError extends Error {
 }
 
 export class DaemonRunner {
+  /** Largest delay a single `setTimeout` honors (2^31 - 1 ms). */
+  private static readonly MAX_TIMER_MS = 2_147_483_647;
+
   private state: DaemonState = "idle";
   private iteration = 0;
   private totalRuns = 0;
@@ -132,6 +152,7 @@ export class DaemonRunner {
 
   private readonly tenantId: string;
   private readonly intervalMs: number;
+  private readonly schedule?: CronSchedule;
   private readonly batchSize: number;
   private readonly maxTotalMessages: number;
   private readonly query: string;
@@ -171,6 +192,16 @@ export class DaemonRunner {
     this.singleInstanceLock = options.singleInstanceLock ?? true;
     this.eventSinks = options.eventSinks ?? [];
 
+    if (options.schedule?.trim()) {
+      const schedule = parseCronExpression(options.schedule);
+      if (!schedule.nextAfter(new Date())) {
+        throw new InvalidCronExpressionError(
+          `Invalid cron expression "${schedule.expression}": it can never fire`,
+        );
+      }
+      this.schedule = schedule;
+    }
+
     this.lockPath = resolve(this.dataDir, "tenants", this.tenantId, "daemon.lock");
   }
 
@@ -185,6 +216,7 @@ export class DaemonRunner {
       tenantId: this.tenantId,
       dryRun: this.dryRun,
       intervalMs: this.intervalMs,
+      schedule: this.schedule?.expression,
       iteration: this.iteration,
       totalRuns: this.totalRuns,
       successfulRuns: this.successfulRuns,
@@ -331,11 +363,13 @@ export class DaemonRunner {
           break;
         }
 
-        // Determine sleep delay with error backoff
-        const sleepDelay =
-          iterationError && this.consecutiveErrors >= this.maxConsecutiveErrors
-            ? this.backoffOnErrorMs
-            : this.intervalMs;
+        // Determine sleep delay: interval or next cron occurrence, extended by error backoff.
+        const sleepDelay = this.sleepDelayMs(iterationError);
+        if (sleepDelay === undefined) {
+          // Validated in the constructor; only reachable once the clock passes the horizon.
+          this.lastError = `Cron expression "${this.schedule?.expression}" has no occurrence in the next five years; polling stopped.`;
+          break;
+        }
 
         const nextTime = new Date(Date.now() + sleepDelay).toISOString();
         this.nextRunAt = nextTime;
@@ -436,7 +470,42 @@ export class DaemonRunner {
     }
   };
 
-  private cancellableSleep(ms: number): Promise<void> {
+  /**
+   * Milliseconds to wait before the next iteration: the polling interval, or the
+   * time until the next cron occurrence. Repeated failures push the wait out to
+   * `backoffOnErrorMs` but never shorten it. Returns `undefined` when a cron
+   * expression has no further occurrence, so the caller stops the loop.
+   */
+  private sleepDelayMs(iterationError: boolean): number | undefined {
+    const backoff =
+      iterationError && this.consecutiveErrors >= this.maxConsecutiveErrors
+        ? this.backoffOnErrorMs
+        : 0;
+
+    if (!this.schedule) {
+      return Math.max(1, this.intervalMs, backoff);
+    }
+
+    const next = this.schedule.nextAfter(new Date());
+    if (!next) return undefined;
+    return Math.max(1, next.getTime() - Date.now(), backoff);
+  }
+
+  /**
+   * Sleeps for `ms`, in chunks so a cron occurrence more than ~24.8 days out does
+   * not overflow `setTimeout` (which would fire immediately). `stop()` resolves
+   * the current chunk; the `isStopping` check ends the wait.
+   */
+  private async cancellableSleep(ms: number): Promise<void> {
+    let remaining = Math.max(0, ms);
+    while (remaining > 0 && !this.isStopping) {
+      const chunk = Math.min(remaining, DaemonRunner.MAX_TIMER_MS);
+      await this.sleepOnce(chunk);
+      remaining -= chunk;
+    }
+  }
+
+  private sleepOnce(ms: number): Promise<void> {
     return new Promise((resolve) => {
       this.sleepResolve = resolve;
       this.sleepTimeout = setTimeout(() => {

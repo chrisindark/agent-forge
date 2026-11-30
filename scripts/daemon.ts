@@ -6,7 +6,7 @@
  * Continuous / Cron Polling Service Daemon.
  *
  * Runs unattended inbox triage in headless environments (launchd, systemd, Docker, or CLI):
- * - Interval polling (default 5m) with exponential error backoff.
+ * - Interval polling (default 5m) or five-field cron scheduling, with exponential error backoff.
  * - Single-instance file lock per tenant to prevent concurrent triage conflicts.
  * - Graceful SIGINT/SIGTERM shutdown, waiting for active batch to checkpoint safely.
  * - Supports --once for invocation via system cron or external orchestrators.
@@ -19,6 +19,7 @@
  *   --account=<id|email> Gmail account ID or email address (defaults to active account)
  *   --tenant=<id>        Alias for --account=<id>
  *   --interval=<sec>     Interval between polling cycles in seconds (default: 300 = 5m)
+ *   --schedule=<expr>    Five-field cron schedule in local time instead of --interval
  *   --batch=<n>          Batch size per page (1 to 50, default: 20)
  *   --limit=<n>          Maximum total emails to process per cycle (default: 50)
  *   --query=<string>     Gmail search query filter (default: "label:INBOX")
@@ -53,6 +54,8 @@ type EventsSink = "sqlite" | "stderr";
 interface CliOptions {
   tenantId?: string;
   intervalSec: number;
+  intervalExplicit: boolean;
+  schedule?: string;
   batchSize: number;
   maxTotalMessages: number;
   query: string;
@@ -70,6 +73,7 @@ interface CliOptions {
 function parseArgs(args: string[]): CliOptions {
   const options: CliOptions = {
     intervalSec: 300,
+    intervalExplicit: false,
     batchSize: 20,
     maxTotalMessages: 50,
     query: "label:INBOX",
@@ -102,7 +106,12 @@ function parseArgs(args: string[]): CliOptions {
       options.once = true;
     } else if (arg.startsWith("--interval=")) {
       const val = parseInt(arg.slice("--interval=".length), 10);
-      if (!isNaN(val) && val >= 1) options.intervalSec = val;
+      if (!isNaN(val) && val >= 1) {
+        options.intervalSec = val;
+        options.intervalExplicit = true;
+      }
+    } else if (arg.startsWith("--schedule=")) {
+      options.schedule = arg.slice("--schedule=".length).trim() || undefined;
     } else if (arg.startsWith("--account=")) {
       options.tenantId = arg.slice("--account=".length).trim() || undefined;
     } else if (arg.startsWith("--tenant=")) {
@@ -148,6 +157,10 @@ function parseArgs(args: string[]): CliOptions {
     options.events = ["sqlite"];
   }
 
+  if (options.schedule && options.intervalExplicit) {
+    throw new Error("Use either --interval or --schedule, not both.");
+  }
+
   return options;
 }
 
@@ -164,6 +177,8 @@ Options:
                      Gmail account ID or email address (defaults to active account)
   --tenant=<id>      Alias for --account=<id>
   --interval=<sec>   Interval between polling cycles in seconds (default: 300 = 5m)
+  --schedule=<expr>  Five-field cron schedule in local time instead of --interval
+                     (e.g. "0 8 * * 1-5" for 08:00 on weekdays)
   --batch=<n>        Batch size per page (1 to 50, default: 20)
   --limit=<n>        Maximum total emails to process per cycle (default: 50)
   --query=<string>   Gmail search query filter (default: "label:INBOX")
@@ -220,7 +235,13 @@ async function main(): Promise<void> {
   console.log(`  Account:        ${accountDisplay}`);
   console.log(`  Mode:           ${opts.dryRun ? "DRY-RUN (Preview)" : "LIVE APPLY (Mutating)"}`);
   console.log(
-    `  Cycle Mode:     ${opts.once ? "Single Cycle (--once)" : `Continuous Polling (every ${opts.intervalSec}s)`}`,
+    `  Cycle Mode:     ${
+      opts.once
+        ? "Single Cycle (--once)"
+        : opts.schedule
+          ? `Continuous (cron "${opts.schedule}", local time)`
+          : `Continuous Polling (every ${opts.intervalSec}s)`
+    }`,
   );
   console.log(
     `  Batch / Limit:  ${opts.batchSize} per page / max ${opts.maxTotalMessages} emails per cycle`,
@@ -239,6 +260,7 @@ async function main(): Promise<void> {
   const daemon = new DaemonRunner(agent, {
     tenantId,
     intervalMs: opts.intervalSec * 1000,
+    schedule: opts.schedule,
     batchSize: opts.batchSize,
     maxTotalMessages: opts.maxTotalMessages,
     query: opts.query,

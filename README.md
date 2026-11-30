@@ -50,7 +50,7 @@ Guiding principles:
 - **Embedded Studio control plane:** Local web dashboard for triage runs, approval review, scheduling, and trace inspection, with opt-in shared-token authentication (`STUDIO_AUTH_TOKEN`).
 - **Trajectory evaluations:** Deterministic fixture replay asserting tool sequences and arguments without live network I/O.
 - **Tenant-isolated SQLite audit store:** Per-tenant triage state with message deduplication, checkpoints, and event persistence.
-- **Continuous daemon runner:** Interval polling with exponential backoff, tenant lockfile, and cooperative shutdown.
+- **Continuous daemon runner:** Interval or five-field cron scheduling with exponential backoff, tenant lockfile, and cooperative shutdown.
 
 ## Quickstart
 
