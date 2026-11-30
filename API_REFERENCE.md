@@ -1061,7 +1061,11 @@ refused with `DaemonBusyError`, and a manual run restores the pre-run state and
 releases the tenant lockfile when it settles. `start()` is likewise refused while
 a manual iteration owns the runner, and `stop(timeoutMs)` aborts the in-flight
 iteration — polling loop or manual `runOnce()` — and awaits its settlement (up to
-the timeout) before releasing the tenant lockfile.
+the timeout) before releasing the tenant lockfile. If the iteration outlives the
+timeout, `stop()` resolves with the runner still in `stopping`, keeps the tenant
+lock, and continues refusing `start()`/`runOnce()` until that iteration settles;
+only then is the lock released and the state moved to `stopped`. A second
+`stop()` joins the in-progress drain rather than racing it.
 
 Each iteration's `AgentEvent` envelope stream is fanned out to
 `DaemonOptions.eventSinks` (diagnostics only — a throwing sink is skipped, never

@@ -82,6 +82,15 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   connection. Without this, a cleanup run that outlived Studio's drain timeout
   resumed against a newly opened database that shutdown never closed and
   reported success. The drain-timeout path now has direct test coverage.
+- **Daemon shutdown keeps the tenant lock until work settles** — when an
+  aborted iteration outlives `stop(timeoutMs)`, the runner now stays in
+  `stopping` and retains `daemon.lock` (still refusing `start()`/`runOnce()`)
+  until that iteration finishes, instead of releasing the lock while aborted
+  work was still writing checkpoints. Duplicate `stop()` calls share one drain.
+- **Daemon CLI flag parsing is unit-tested** — the `scripts/daemon.ts` argument
+  parser moved to `src/agents/gmail-assistant/daemon-args.ts`
+  (`parseDaemonArgs`) so the flag surface (defaults, clamping, `--events`
+  validation, and the `--interval`/`--schedule` conflict) is covered hermetically.
 - **Cron scheduling in the daemon** — `DaemonOptions.schedule` (and
   `npm run daemon -- --schedule="0 8 * * 1-5"`) runs the continuous runner on the
   same five-field cron expressions Studio accepts, in local time, instead of a

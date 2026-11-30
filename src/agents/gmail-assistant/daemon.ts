@@ -149,6 +149,8 @@ export class DaemonRunner {
   /** Manual runOnce() in flight; tracked separately so stop() can abort and await it. */
   private inFlightRun?: Promise<CleanupRunReport>;
   private isStopping = false;
+  /** Memoizes a shutdown so concurrent/duplicate stop() calls share one drain. */
+  private stopPromise?: Promise<void>;
 
   private readonly tenantId: string;
   private readonly intervalMs: number;
@@ -302,12 +304,31 @@ export class DaemonRunner {
    * Signals the daemon to stop, cancels any sleeping wait, aborts active running tasks,
    * waits for the in-flight iteration (loop or manual `runOnce()`) to safely checkpoint,
    * and releases the single-instance lock.
+   *
+   * The wait is bounded by `timeoutMs`. If the iteration is still running when the
+   * deadline passes, `stop()` resolves but the runner stays in `stopping` and keeps
+   * the tenant lock until that iteration settles, so a replacement daemon cannot
+   * start triaging the same tenant while aborted work is still writing checkpoints.
    */
   async stop(timeoutMs = 10_000): Promise<void> {
-    if (this.state === "stopped" || this.state === "stopping") {
+    if (this.state === "stopped") {
       return;
     }
+    // A second stop() while draining joins the first instead of racing it.
+    if (this.stopPromise) {
+      return this.stopPromise;
+    }
 
+    this.stopPromise = this.stopInternal(timeoutMs).finally(() => {
+      // Once fully stopped, allow a later stop() (after a restart) to drain again.
+      if (this.state === "stopped") {
+        this.stopPromise = undefined;
+      }
+    });
+    return this.stopPromise;
+  }
+
+  private async stopInternal(timeoutMs: number): Promise<void> {
     this.isStopping = true;
     this.transitionState("stopping");
 
@@ -331,17 +352,46 @@ export class DaemonRunner {
     const pending: Promise<unknown>[] = [];
     if (this.runPromise) pending.push(this.runPromise);
     if (this.inFlightRun) pending.push(this.inFlightRun);
-    if (pending.length > 0) {
-      const timeout = new Promise<void>((resolve) => setTimeout(resolve, timeoutMs));
-      await Promise.race([Promise.allSettled(pending), timeout]);
+
+    if (!(await this.drainWithin(pending, timeoutMs))) {
+      // The drain window closed first: keep the lock and the `stopping` state and
+      // finish teardown when the abandoned iteration settles.
+      void Promise.allSettled(pending).then(() => this.finishStopped());
+      return;
     }
 
+    this.finishStopped();
+  }
+
+  /**
+   * Resolves `true` when every pending promise settled before `timeoutMs`, or
+   * `false` when the deadline won. The timer is cleared so a fast drain does not
+   * leave a handle keeping the process alive.
+   */
+  private async drainWithin(pending: Promise<unknown>[], timeoutMs: number): Promise<boolean> {
+    if (pending.length === 0) return true;
+
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs));
+      timer.unref();
+    });
+
+    const drained = Promise.allSettled(pending).then(() => true);
+    const settled = await Promise.race([drained, deadline]);
+    if (timer) clearTimeout(timer);
+    return settled;
+  }
+
+  /** Releases the lock and moves to `stopped`; idempotent with the loop's own cleanup. */
+  private finishStopped(): void {
     if (this.singleInstanceLock) {
       this.releaseLock();
     }
-
     this.activeRunId = undefined;
-    this.transitionState("stopped");
+    if (this.state !== "stopped") {
+      this.transitionState("stopped");
+    }
   }
 
   // ============================================================================

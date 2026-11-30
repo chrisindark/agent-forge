@@ -23,6 +23,7 @@ This directory is the comprehensive documentation suite for Agent Forge. The roo
 | **[CONFIGURATION.md](./CONFIGURATION.md)** | Environment variables, defaults, schema validation with Zod, and precedence rules. |
 | **[DEVELOPMENT.md](./DEVELOPMENT.md)** | Local development workflows, testing guidelines, strict ESM conventions, and build scripts. |
 | **[ROADMAP.md](./ROADMAP.md)** | Milestone map (M0–M6), scope specifications, and historical delivery logs. |
+| **[M5 Gateway Mutating Tools](./m5-mutating-tools.md)** | Design and acceptance contract for the deferred gated gateway write tools (`create_api_key`, `revoke_api_key`, `queue_evaluation`, `calculate_costs`). |
 | **[Architecture Decision Records (ADRs)](./adr/README.md)** | Records of architectural decisions (ADR 0001–0004). |
 
 ---

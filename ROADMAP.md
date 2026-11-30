@@ -19,7 +19,7 @@ for shipped milestones lives in [CHANGELOG.md](./CHANGELOG.md).
 | **M6** — control plane + web studio | Embedded Studio Server (`src/server/studio-server.ts`, `npm run studio`), visual dashboard, interactive triage runner, scheduler, approval console, trace observability | ✅ Shipped (2026-11-28) |
 
 Current verification baseline: `npm run typecheck && npm test && npm run build &&
-npm run docs:check` clean — **292 tests passing across 21 hermetic files**,
+npm run docs:check` clean — **303 tests passing across 22 hermetic files**,
 `dist/` emitted as ESM + declarations, and 14 documented capabilities verified
 against real tests and exports by the doc-drift guard.
 
@@ -66,7 +66,9 @@ The Gmail assistant already ships the first mutating tools (`create_label`,
 `mutating: true` and is gated by `ToolApprovalHandler` plus a per-run mutation
 budget in `ToolExecutor`/`runAgent`. The gateway v2 catalog (`create_api_key`,
 `revoke_api_key`, `queue_evaluation`, `calculate_costs`) is still unshipped and
-must adopt the same gate.
+must adopt the same gate. The integration design — gate order, the gateway
+contract that must be confirmed before coding, rollout slices, and acceptance
+criteria — is in [`docs/m5-mutating-tools.md`](./docs/m5-mutating-tools.md).
 
 ## Open questions (SPEC §16 / PLANS §8)
 

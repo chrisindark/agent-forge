@@ -313,6 +313,45 @@ describe("Gmail Assistant DaemonRunner (Phase 8B)", () => {
     expect(existsSync(lockFile)).toBe(false);
   });
 
+  it("keeps the tenant lock when in-flight work outlives the stop() timeout", async () => {
+    const base = mockCleanupInbox.getMockImplementation()!;
+    let releaseRun: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    mockCleanupInbox.mockImplementationOnce(async (opts?: any) => {
+      await gate;
+      return base(opts);
+    });
+
+    const lockFile = join(tempDir, "tenants", "slow-drain", "daemon.lock");
+    const daemon = new DaemonRunner(mockAgent, {
+      dataDir: tempDir,
+      tenantId: "slow-drain",
+    });
+
+    const run = daemon.runOnce();
+    await vi.waitFor(() => expect(mockCleanupInbox).toHaveBeenCalledTimes(1));
+
+    // The drain window closes before the aborted iteration settles.
+    await daemon.stop(10);
+    expect(daemon.getStatus().state).toBe("stopping");
+    expect(existsSync(lockFile)).toBe(true);
+
+    // A replacement daemon for the same tenant must not start triaging yet.
+    const contender = new DaemonRunner(mockAgent, {
+      dataDir: tempDir,
+      tenantId: "slow-drain",
+    });
+    await expect(contender.runOnce()).rejects.toThrow(DaemonLockError);
+
+    releaseRun!();
+    await run;
+
+    await vi.waitFor(() => expect(daemon.getStatus().state).toBe("stopped"));
+    expect(existsSync(lockFile)).toBe(false);
+  });
+
   it("refuses start() while a manual run is in flight", async () => {
     const base = mockCleanupInbox.getMockImplementation()!;
     let releaseRun: (() => void) | undefined;
