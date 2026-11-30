@@ -12,7 +12,9 @@ export interface GatewayHealthResult extends GatewayHealth {
   healthy: boolean;
 }
 
-export function createGatewayHealthTool(client: GatewayClient): ToolDef<{}> {
+export function createGatewayHealthTool(
+  client: GatewayClient,
+): ToolDef<z.infer<typeof ArgsSchema>> {
   return {
     name: "gateway_health",
     description:

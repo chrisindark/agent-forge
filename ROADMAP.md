@@ -11,13 +11,17 @@ for shipped milestones lives in [CHANGELOG.md](./CHANGELOG.md).
 | --- | --- | --- |
 | **M0** — scaffold | TS config, env loading (zod), `ToolRegistry`/`ToolExecutor`, `GatewayClient`, `gateway_health` tool, hermetic smoke tests | ✅ Complete (2026-10-18) |
 | **M1** — LLM client + loop | `LlmClient` (per-call `X-Request-ID`, effective-model read-back, `cache_info`/`X-Cache` capture, no streaming), `runAgent` loop, Echo Ops agent definition, live round-trip verification via Groq | ✅ Complete (2026-10-18) |
-| **M2** — full toolset | Registry + executor at scale; complete read-only Echo Ops tool catalog (table below) | ⬜ Next |
-| **M3** — run tracing + CLI | Run tracer (capture `cache_info`/usage/cost), JSONL run records, `X-Request-ID` correlation plumbing, `echo-ops "why was request <hash> slow?"` CLI | ⬜ Planned |
-| **M4** — evals + CI | Trajectory assertions, recorded fixtures in CI, separate live-smoke job | ⬜ Planned |
-| **M5** — hardening | Budget/max-step guards, 429/402 handling, prompt-injection review, mutation budget + approval gate (v2 tools) | ⬜ Planned |
+| **Gmail Assistant** (Phases 1–7) | Factory skeleton, OAuth2 client, classification schema (Ollama/Qwen), Gmail tools (`list_emails`, `get_email`, `list_labels`, `create_label`, `apply_label`), batch triage workflow, Phase 6 inbox safety policy, Phase 7 SQLite deduplication (`< 0.1ms`), tenant isolation, checkpoint resumption, and CLI runner (`scripts/cleanup-inbox.ts`) | ✅ Complete (2026-11-11) |
+| **M2** — full toolset | Registry + executor at scale; complete read-only Echo Ops diagnostic catalog (table below) | ✅ Complete — 9 of 9 tools shipped (2026-11-28) |
+| **M3** — run tracing + storage | RunTracer (capture `cache_info`/usage/cost), JSONL run records, `X-Request-ID` correlation plumbing, CLI inspection tool (`scripts/inspect-runs.ts`), tenant-isolated SQLite store | ✅ Complete (2026-11-11) |
+| **M4** — evals + CI | Trajectory assertions, recorded fixtures in CI, separate live-smoke job | ✅ Complete (2026-11-11) |
+| **M5** — hardening | Budget/max-step guards, 429/402 handling, prompt-injection review, mutation budget + approval gate (v2 tools) | 🟨 Partial — guards, 429 backoff, approval gates, mutation budget, and the prompt-injection red-team suite shipped; gateway v2 mutating tools deferred |
+| **M6** — control plane + web studio | Embedded Studio Server (`src/server/studio-server.ts`, `npm run studio`), visual dashboard, interactive triage runner, scheduler, approval console, trace observability | ✅ Shipped (2026-11-28) |
 
-Current verification baseline: `npm run typecheck` clean, **44 tests passing**
-across 7 hermetic files, `npm run build` emits `dist/` (ESM + declarations).
+Current verification baseline: `npm run typecheck && npm test && npm run build &&
+npm run docs:check` clean — **303 tests passing across 22 hermetic files**,
+`dist/` emitted as ESM + declarations, and 14 documented capabilities verified
+against real tests and exports by the doc-drift guard.
 
 ## M2 tool catalog (originally SPEC §9)
 
@@ -33,6 +37,12 @@ across 7 hermetic files, `npm run build` emits `dist/` (ESM + declarations).
 | `recall_diagnostics`        | `POST /api/v1/chat/completions/exact-search`  | `model`, `messages`                                                                           |
 | `rerank_check` _(optional)_ | `POST /api/v1/verifier/predict/rerank`        | `query`, `candidates`                                                                         |
 
+All nine are shipped: `gateway_health`, `list_traces`, `get_trace`,
+`get_trace_by_hash`, `cache_dashboard`, `latency_report`, `list_usage`,
+`recall_diagnostics`, and the once-optional `rerank_check`. Every tool is
+read-only and reaches the gateway only through `GatewayClient`. Binding lives in
+`src/agents/echo-ops/tools.ts`.
+
 ## M4 evaluation approach (originally SPEC §13)
 
 - **Trajectory assertions first:** given a fixed prompt, assert the expected
@@ -41,11 +51,24 @@ across 7 hermetic files, `npm run build` emits `dist/` (ESM + declarations).
 - **CI uses recorded fixtures; a separate job runs a live smoke test** against
   the gateway. Keeps CI hermetic while still catching integration drift.
 
+## M6 unified control plane & web studio (ADR 0004)
+
+- **Unified agent dashboard:** Visual management interface to discover, initialize, and trigger registered agents (Echo Ops, Gmail Assistant, future agents).
+- **Observability & trace viewer:** Interactive timeline of agent reasoning steps, tool invocations, token accounting, per-call latency, and gateway cache efficiency.
+- **Scheduling & background runners:** Scheduled cron/interval triggers for automated processing runs (e.g. periodic Gmail batch processing).
+- **Human-in-the-loop approval console:** Review and approve proposed mutating actions (labels, archive candidates, API key changes) before execution.
+- **Tenant management & isolation:** Multi-account segregation with dedicated audit stores and isolated credentials.
+
 ## v2 mutating toolset (gated)
 
-The mutating tool catalog (`create_api_key`, `revoke_api_key`,
-`queue_evaluation`, `calculate_costs`) lands behind an explicit approval step
-and a per-run mutation budget. Nothing mutating exists in the tree today.
+The Gmail assistant already ships the first mutating tools (`create_label`,
+`apply_label`, `mark_email_read`, `mark_email_unread`). Each declares
+`mutating: true` and is gated by `ToolApprovalHandler` plus a per-run mutation
+budget in `ToolExecutor`/`runAgent`. The gateway v2 catalog (`create_api_key`,
+`revoke_api_key`, `queue_evaluation`, `calculate_costs`) is still unshipped and
+must adopt the same gate. The integration design — gate order, the gateway
+contract that must be confirmed before coding, rollout slices, and acceptance
+criteria — is in [`docs/m5-mutating-tools.md`](./docs/m5-mutating-tools.md).
 
 ## Open questions (SPEC §16 / PLANS §8)
 

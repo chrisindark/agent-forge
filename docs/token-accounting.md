@@ -33,9 +33,10 @@ exactly the calls that completed.
 | `MAX_STEPS` | `8` | loop bound; "MAX_STEPS exceeded without a final answer" |
 | `TOOL_TIMEOUT_MS` | `10_000` | per tool inside `ToolExecutor` (missing deadline ⇒ `timeout` outcome) |
 
-Cost accounting (USD) is **not** yet implemented — it needs the gateway's
-pricing (`POST /api/v1/llm-usage/calculate-costs`) and is part of M3's tracer.
-Today usage is tokens only; [analytics.md](./analytics.md) tracks the plan.
+Cost accounting (USD) is **estimated locally** by `RunTracer` from model
+pricing; `usage` itself remains tokens only. Exact invoice reconciliation needs
+the gateway's `POST /api/v1/llm-usage/calculate-costs`
+(see [analytics.md](./analytics.md)).
 
 ## The reasoning-model trap (M1 finding)
 
@@ -66,6 +67,5 @@ alone allows a runaway per-request `max_tokens`. Hence both `MAX_STEPS` *and*
 ## Design note: usage recorded per call, not per second
 
 Per-call usage (what the gateway reports) is retained, not inter-posed with
-estimates. Estimates are an M3 evaluation feature (cost windows, projection);
-until then every reported number traces to one `usage` field from one API
-response.
+estimates. `RunTracer` adds cost estimates on top; absent those, every reported
+token number traces to one `usage` field from one API response.

@@ -27,8 +27,9 @@ taxonomy reference: [troubleshooting.md](./troubleshooting.md).
 | `503` | Provider *and* fallback failed | `kind:"unavailable"` — backoff, then abort the run |
 | other 5xx | transient | `kind:"transient"` — limited retries with jitter |
 
-`parseRetryAfterMs` handles both forms; the parsed ms are exposed on the error
-for M1's client-level retry policy and M5's full backoff implementation.
+`parseRetryAfterMs` handles both forms; the parsed ms are exposed as
+`GatewayError.retryAfterMs` for callers to retry with. Neither `LlmClient` nor
+`GatewayClient` retries automatically.
 
 ## Timeouts stack at three levels
 
@@ -60,6 +61,7 @@ order.
 
 Per-call automatic retry/backoff is **not** wired in LlmClient yet (the
 classification, `fatal` logic, and Retry-After parsing are — see
-`src/core/errors.ts`). Loop-level policy wraps M5 hardening. Until then, a 429
+`src/core/errors.ts`). The Gmail daemon applies its own exponential backoff;
+the core loop does not. Until then, a 429
 bubbles out of `chat()` as a `GatewayError` and a loop running with default
 options surfaces it via `AgentResult.error`.

@@ -3,7 +3,13 @@
  * per-tool timeout, and capture thrown errors as structured results so the
  * model can self-correct instead of aborting the run (SPEC §7).
  */
-import type { Message, ToolCall, ToolContext } from "../types.js";
+import type {
+  Message,
+  ToolCall,
+  ToolContext,
+  ToolApprovalRequest,
+  ToolApprovalHandler,
+} from "../types.js";
 import type { ToolRegistry } from "./registry.js";
 
 export type ToolErrorCode =
@@ -12,7 +18,9 @@ export type ToolErrorCode =
   | "invalid_arguments"
   | "timeout"
   | "aborted"
-  | "tool_error";
+  | "tool_error"
+  | "approval_rejected"
+  | "mutation_budget_exceeded";
 
 export interface ToolOutcome {
   toolCallId: string;
@@ -23,11 +31,48 @@ export interface ToolOutcome {
   durationMs: number;
 }
 
+export interface ToolExecutorOptions {
+  defaultTimeoutMs?: number;
+  /** Maximum number of mutating tool calls allowed across this executor's lifetime or runs. */
+  mutationBudget?: number;
+  /** Approval callback evaluated before executing any tool with mutating: true. */
+  approvalHandler?: ToolApprovalHandler;
+  /** Callback fired whenever approval decisions are evaluated. */
+  onApprovalDecision?: (request: ToolApprovalRequest, approved: boolean, reason?: string) => void;
+}
+
 export class ToolExecutor {
+  private readonly defaultTimeoutMs: number;
+  private readonly mutationBudget?: number;
+  private readonly approvalHandler?: ToolApprovalHandler;
+  private readonly onApprovalDecision?: (
+    request: ToolApprovalRequest,
+    approved: boolean,
+    reason?: string,
+  ) => void;
+  private mutationsExecuted = 0;
+
   constructor(
     private readonly registry: ToolRegistry,
-    private readonly defaultTimeoutMs: number = 10_000,
-  ) {}
+    defaultTimeoutOrOptions: number | ToolExecutorOptions = 10_000,
+  ) {
+    if (typeof defaultTimeoutOrOptions === "number") {
+      this.defaultTimeoutMs = defaultTimeoutOrOptions;
+    } else {
+      this.defaultTimeoutMs = defaultTimeoutOrOptions.defaultTimeoutMs ?? 10_000;
+      this.mutationBudget = defaultTimeoutOrOptions.mutationBudget;
+      this.approvalHandler = defaultTimeoutOrOptions.approvalHandler;
+      this.onApprovalDecision = defaultTimeoutOrOptions.onApprovalDecision;
+    }
+  }
+
+  getMutationsExecuted(): number {
+    return this.mutationsExecuted;
+  }
+
+  resetMutationsExecuted(): void {
+    this.mutationsExecuted = 0;
+  }
 
   /**
    * Execute one tool call. Never throws — every failure mode (unknown tool,
@@ -36,7 +81,9 @@ export class ToolExecutor {
    */
   async run(call: ToolCall, ctx: ToolContext): Promise<ToolOutcome> {
     const startedAt = Date.now();
-    const finish = (partial: Omit<ToolOutcome, "toolCallId" | "name" | "durationMs">): ToolOutcome => ({
+    const finish = (
+      partial: Omit<ToolOutcome, "toolCallId" | "name" | "durationMs">,
+    ): ToolOutcome => ({
       toolCallId: call.id,
       name: call.function.name,
       durationMs: Date.now() - startedAt,
@@ -77,16 +124,76 @@ export class ToolExecutor {
       });
     }
 
+    // M5 Mutation Budget & Approval Gate Checks for mutating tools
+    if (tool.mutating) {
+      const effectiveBudget = ctx.mutationBudget ?? this.mutationBudget;
+      if (effectiveBudget !== undefined && this.mutationsExecuted >= effectiveBudget) {
+        return finish({
+          ok: false,
+          error: {
+            code: "mutation_budget_exceeded",
+            message: `Mutation budget exceeded: cannot execute mutating tool "${tool.name}" (budget: ${effectiveBudget}, already executed: ${this.mutationsExecuted})`,
+          },
+        });
+      }
+
+      const effectiveApprovalHandler = ctx.approvalHandler ?? this.approvalHandler;
+      if (effectiveApprovalHandler) {
+        const approvalReq: ToolApprovalRequest = {
+          toolName: tool.name,
+          arguments: parsed.data,
+          callId: call.id,
+          runId: ctx.runId,
+          mutationsExecutedSoFar: this.mutationsExecuted,
+          mutationBudget: effectiveBudget,
+        };
+
+        let approved: boolean;
+        try {
+          approved = await effectiveApprovalHandler(approvalReq);
+        } catch {
+          approved = false;
+        }
+
+        const decisionReason = approved
+          ? undefined
+          : `Approval denied for mutating tool "${tool.name}".`;
+        this.onApprovalDecision?.(approvalReq, approved, decisionReason);
+
+        if (!approved) {
+          return finish({
+            ok: false,
+            error: {
+              code: "approval_rejected",
+              message: decisionReason || `Approval denied for mutating tool "${tool.name}".`,
+            },
+          });
+        }
+      }
+    }
+
     const timeoutMs = tool.timeoutMs ?? this.defaultTimeoutMs;
+    // The handler gets its own signal, linked to the run's: it fires when the
+    // run is cancelled *and* when this call's deadline expires, so in-flight
+    // I/O (fetch, gateway/gmail clients) is actually cancelled, not orphaned.
+    const linked = createLinkedSignal(ctx.signal);
     try {
       const result = await withTimeout(
-        tool.handler(parsed.data as never, { ...ctx, signal: mergeSignals(ctx.signal) }),
+        tool.handler(parsed.data as never, { ...ctx, signal: linked.signal }),
         timeoutMs,
-        ctx.signal,
+        linked.signal,
       );
+      if (tool.mutating) {
+        this.mutationsExecuted++;
+      }
       return finish({ ok: true, result });
     } catch (err) {
+      if (err instanceof ToolTimeoutError) {
+        linked.abort(err);
+      }
       return finish({ ok: false, error: classifyThrown(err, timeoutMs) });
+    } finally {
+      linked.dispose();
     }
   }
 
@@ -103,10 +210,7 @@ export class ToolExecutor {
   }
 }
 
-function classifyThrown(
-  err: unknown,
-  timeoutMs: number,
-): { code: ToolErrorCode; message: string } {
+function classifyThrown(err: unknown, timeoutMs: number): { code: ToolErrorCode; message: string } {
   if (err instanceof ToolTimeoutError) {
     return { code: "timeout", message: `Tool timed out after ${timeoutMs}ms` };
   }
@@ -129,9 +233,9 @@ export class ToolTimeoutError extends Error {
 async function withTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
-  signal?: AbortSignal,
+  signal: AbortSignal,
 ): Promise<T> {
-  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
 
   let timer: NodeJS.Timeout | undefined;
   let onAbort: (() => void) | undefined;
@@ -141,20 +245,45 @@ async function withTimeout<T>(
   });
 
   const abort = new Promise<never>((_, reject) => {
-    if (!signal) return;
     onAbort = () => reject(new DOMException("Aborted", "AbortError"));
     signal.addEventListener("abort", onAbort, { once: true });
   });
+
+  // A handler that settles *after* the race is decided must not surface as an
+  // unhandled rejection — the outcome was already reported.
+  void promise.catch(() => {});
 
   try {
     return await Promise.race([promise, timeout, abort]);
   } finally {
     if (timer) clearTimeout(timer);
-    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
   }
 }
 
-/** Placeholder for run-level cancellation wiring (M3/M5). */
-function mergeSignals(signal?: AbortSignal): AbortSignal | undefined {
-  return signal;
+interface LinkedSignal {
+  /** Passed to the tool handler as `ctx.signal`. */
+  signal: AbortSignal;
+  /** Cancel the handler's signal (deadline expiry) with an optional reason. */
+  abort(reason?: unknown): void;
+  /** Detach from the parent signal; call once the call is settled. */
+  dispose(): void;
+}
+
+/**
+ * Child signal that fires when the parent aborts or when the caller aborts it
+ * (tool deadline). Kept local to the executor so no tool can cancel the run.
+ */
+function createLinkedSignal(parent?: AbortSignal): LinkedSignal {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(parent?.reason);
+  if (parent) {
+    if (parent.aborted) controller.abort(parent.reason);
+    else parent.addEventListener("abort", onAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    abort: (reason) => controller.abort(reason),
+    dispose: () => parent?.removeEventListener("abort", onAbort),
+  };
 }

@@ -22,6 +22,7 @@ template). See [SECURITY.md](./SECURITY.md) for secret handling.
 | `MAX_TOKENS` | `1024` | no | Per-call completion cap. Note the reasoning-model trap in [docs/token-accounting.md](./docs/token-accounting.md). |
 | `TOOL_TIMEOUT_MS` | `10000` | no | Default per-tool timeout; per-`ToolDef.timeoutMs` overrides. |
 | `RUN_BUDGET_TOKENS` | `50000` | no | Optional hard stop on cumulative tokens across the run. |
+| `STUDIO_AUTH_TOKEN` | — (empty) | no | Shared bearer token for `npm run studio`. When set, every Studio route except `GET /` and the OAuth callback requires `Authorization: Bearer <token>` or the `studio_token` cookie. Empty keeps Studio unauthenticated (local callers only). |
 
 Numbers are coerced defensively (`z.coerce.number()`), integers where integral
 (`MAX_STEPS`, `MAX_TOKENS`, `TOOL_TIMEOUT_MS` must be positive), and out-of-range
@@ -63,6 +64,7 @@ TEMPERATURE=0.2
 MAX_TOKENS=1024
 TOOL_TIMEOUT_MS=10000
 RUN_BUDGET_TOKENS=50000
+STUDIO_AUTH_TOKEN=
 ```
 
 ## Values that are *code*, not config

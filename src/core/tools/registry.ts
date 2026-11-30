@@ -1,15 +1,13 @@
 /**
  * Tool registry (SPEC §8): collects tools and emits the OpenAI `tools` array.
  */
-import type { JSONSchema, OpenAIToolDef, ToolDef } from "../types.js";
+import type { AnyToolDef, JSONSchema, OpenAIToolDef, ToolDef } from "../types.js";
 import { z } from "zod";
 
 export class ToolRegistry {
-  // `any` here is deliberate: handlers are contravariant in their args, so a
-  // homogeneous collection needs an erased type. Validation happens in the
-  // executor via each tool's own zod schema.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private readonly tools = new Map<string, ToolDef<any>>();
+  // Validation happens in the executor via each tool's own zod schema, so the
+  // erased `AnyToolDef` is a collection convenience rather than a safety hole.
+  private readonly tools = new Map<string, AnyToolDef>();
 
   /** Register a tool. Throws on duplicate names (a silent overwrite is a bug). */
   register<A>(tool: ToolDef<A>): this {
@@ -21,11 +19,11 @@ export class ToolRegistry {
     return this;
   }
 
-  get(name: string): ToolDef<any> | undefined {
+  get(name: string): AnyToolDef | undefined {
     return this.tools.get(name);
   }
 
-  list(): ToolDef<any>[] {
+  list(): AnyToolDef[] {
     return [...this.tools.values()];
   }
 
@@ -47,18 +45,13 @@ export class ToolRegistry {
 }
 
 /** Convenience: build and register in one call. */
-export function registerTool<A>(
-  registry: ToolRegistry,
-  tool: ToolDef<A>,
-): ToolRegistry {
+export function registerTool<A>(registry: ToolRegistry, tool: ToolDef<A>): ToolRegistry {
   return registry.register(tool);
 }
 
-function validateToolShape(tool: ToolDef<any>): void {
+function validateToolShape(tool: AnyToolDef): void {
   if (!/^[a-zA-Z0-9_-]{1,64}$/.test(tool.name)) {
-    throw new Error(
-      `Invalid tool name "${tool.name}" (must match [a-zA-Z0-9_-]{1,64})`,
-    );
+    throw new Error(`Invalid tool name "${tool.name}" (must match [a-zA-Z0-9_-]{1,64})`);
   }
   if (!tool.description.trim()) {
     throw new Error(`Tool "${tool.name}" needs a description — the model picks tools by it.`);
@@ -69,7 +62,7 @@ function validateToolShape(tool: ToolDef<any>): void {
  * Derive the model-facing JSON Schema from the zod schema (zod v4).
  * The zod schema stays authoritative for validation at execution time.
  */
-export function toJsonSchema(tool: ToolDef<any>): JSONSchema {
+export function toJsonSchema(tool: AnyToolDef): JSONSchema {
   const schema = z.toJSONSchema(tool.schema, { io: "input" }) as JSONSchema;
   // OpenAI function parameters must be an object schema with a type.
   if (!schema["type"]) schema["type"] = "object";

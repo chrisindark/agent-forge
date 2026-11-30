@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { ConfigError, loadConfig } from "../src/core/config.js";
 
 const baseEnv = { GATEWAY_API_KEY: "eg_test_key" };
@@ -31,6 +32,25 @@ describe("loadConfig", () => {
   it("fails fast without GATEWAY_API_KEY", () => {
     expect(() => loadConfig({})).toThrow(ConfigError);
     expect(() => loadConfig({})).toThrow(/GATEWAY_API_KEY/);
+  });
+
+  it("keeps .env.example in sync with the config defaults", () => {
+    const raw = readFileSync(new URL("../.env.example", import.meta.url), "utf8");
+    const template: Record<string, string> = {};
+    for (const line of raw.split("\n")) {
+      const match = line.match(/^([A-Z0-9_]+)=(.*)$/);
+      if (match) template[match[1]!] = match[2]!.trim();
+    }
+
+    const cfg = loadConfig(baseEnv) as unknown as Record<string, unknown>;
+    // Placeholders and intentionally blank entries are the user's to fill in;
+    // every other value in the template must be the real code default.
+    const intentionallyBlank = new Set(["GATEWAY_API_KEY"]);
+    for (const [key, value] of Object.entries(template)) {
+      if (intentionallyBlank.has(key) || value === "" || !(key in cfg)) continue;
+      expect(String(cfg[key]), `${key} in .env.example must match the config default`).toBe(value);
+    }
+    expect(Object.keys(template)).toContain("AGENT_PROVIDER");
   });
 
   it("reports every invalid field at once", () => {

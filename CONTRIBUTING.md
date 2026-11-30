@@ -7,18 +7,23 @@ documentation-first structure — keep code and docs moving together.
 
 ```bash
 npm install
-npm test     # 44 hermetic tests; no gateway needed
+npm test     # 303 hermetic tests; no gateway needed
 ```
 
 ## Before you open a PR
 
-**All three gates green:**
+**All four gates green** (`npm run check` runs all of them):
 
 ```bash
 npm run typecheck   # tsc, noEmit, strict + noUncheckedIndexedAccess + more
 npm test            # vitest, hermetic only
 npm run build       # dist/ ESM + declarations must keep compiling
+npm run docs:check  # README capabilities still match tests + exports
+npm run lint        # ESLint over src, tests, scripts, configs
+npm run format:check # Prettier agrees with .prettierrc.json
 ```
+
+Run `npm run format` (or `npm run lint:fix`) to apply both automatically.
 
 **Docs updated together with behavior:**
 
@@ -26,7 +31,7 @@ npm run build       # dist/ ESM + declarations must keep compiling
 - Public API changes (anything exported from `src/index.ts`) →
   [API_REFERENCE.md](./API_REFERENCE.md).
 - New architectural decision → an ADR under [docs/adr/](./docs/adr/) (see the
-  existing three as templates).
+  existing four as templates).
 - Error behavior changes → [docs/troubleshooting.md](./docs/troubleshooting.md)
   taxonomy table.
 - Anything touching the loop/tool contract → [ARCHITECTURE.md](./ARCHITECTURE.md)
@@ -56,10 +61,10 @@ npm run build       # dist/ ESM + declarations must keep compiling
 
 - Commit messages: short imperative summary; body explaining *why* when non-obvious
   (`fix: honor Retry-After in gateway backoff`, `docs: ADR for run/request IDs`).
-- One logical change per PR. Link the milestone it advances (M0–M5) from
+- One logical change per PR. Link the milestone it advances (M0–M6) from
   [ROADMAP.md](./ROADMAP.md).
 - Include test counts in the PR description if tests were added/removed
-  ("expects 44 → 47").
+  ("expects 223 → 226").
 
 ## Adding a tool (M0–M2 pattern)
 
@@ -73,3 +78,6 @@ See `src/tools/gateway/health.ts` as the minimal template:
    into `core/`.
 5. Add an executor test covering the success path *and* at least one structured
    error outcome.
+
+Write-capable tools additionally set `mutating: true` and must be covered by a
+`ToolApprovalHandler` plus mutation-budget test (see `tests/agent-loop.test.ts`).

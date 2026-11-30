@@ -34,8 +34,8 @@ header. The harness surfaces both per LLM call:
 - `ChatResponse.cacheInfo` — verbatim gateway payload (typed `unknown` on
   purpose: core stays gateway-agnostic).
 - `ChatResponse.xCache` — the header string, if present.
-- `RunEvent.llm_call.cacheInfo` — recorded onto the event stream (M2/M3 will
-  persist + analyze it; see [analytics.md](./analytics.md)).
+- `AgentEvent.llm.call.cacheInfo` — recorded onto the event stream and
+  persisted by `RunTracer` (see [analytics.md](./analytics.md)).
 
 ### `source` values you'll see
 
@@ -62,11 +62,11 @@ RunEvent.llm_call.cacheInfo.exact_hash
   → GET /api/v1/gateway-requests/by-hash/{hash}
 ```
 
-`get_trace_by_hash` in the planned M2 toolset exposes this. See
+The shipped `get_trace_by_hash` tool exposes this. See
 [ADR 0002](./adr/0002-run-id-request-id-correlation.md) for why request IDs
 alone can't do it.
 
-## Cache-quality issues (v1 capability, tools land in M2)
+## Cache-quality issues (v1 capability, via `list_traces`)
 
 The gateway evaluates cache quality; suspect entries can be found via
 `evaluation_status=FAILED`, `is_false_positive=true`, or low relevance/

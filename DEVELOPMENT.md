@@ -18,13 +18,31 @@ npm test                  # hermetic; works with no gateway at all
 | Command | What it does | Needs gateway? |
 | --- | --- | --- |
 | `npm run typecheck` | `tsc -p tsconfig.json` over `src`, `tests`, `vitest.config.ts` — type-only, `noEmit` | no |
-| `npm test` | `vitest run` (7 files / 44 tests, hermetic) | no |
+| `npm test` | `vitest run` (22 files / 303 tests, hermetic) | no |
 | `npm run test:watch` | vitest in watch mode | no |
+| `npm run test:coverage` | vitest with `@vitest/coverage-v8` | no |
+| `npm run coverage:check` | compares the last coverage summary against `scripts/coverage-thresholds.mjs` | no |
 | `npm run build` | `tsc -p tsconfig.build.json` → `dist/` (ESM JS + `.d.ts` + sourcemaps) | no |
+| `npm run docs:check` | validates `docs/capability-evidence.json` against tests, exports, and README bullets | no |
+| `npm run lint` | ESLint (flat config, type-unaware) over every `.ts` file outside build output | no |
+| `npm run lint:fix` | same, applying safe autofixes | no |
+| `npm run format` | Prettier `--write` over everything not in `.prettierignore` | no |
+| `npm run format:check` | Prettier `--check`, used by CI | no |
+| `npm run check` | the aggregate gate: `typecheck && test && build && docs:check` | no |
 | `npm run smoke` | `tsx src/smoke.ts` — live single-turn probe hitting a real gateway | **yes** |
+| `npm run eval` | classification evaluation over the fixture dataset | no |
+| `npm run eval:trajectories` | deterministic trajectory assertions over recorded fixtures | no |
+| `npm run studio` | embedded Studio control plane on `http://localhost:3000` | no (live runs do) |
+| `npm run daemon` | continuous polling runner with backoff and a tenant lockfile | **yes** |
+| `npm run auth:gmail` | interactive Gmail OAuth2 consent flow | **yes** |
+| `npm run cleanup:inbox` | one-shot inbox triage run from the CLI | **yes** |
+| `npm run inspect:runs` | inspect recent JSONL run records | no |
+| `npm run rollback` | roll back labels applied by a previous run | **yes** |
 
-All three gates (typecheck, test, build) must pass before any commit is
-accepted — see [CONTRIBUTING.md](./CONTRIBUTING.md).
+All four gates (typecheck, test, build, docs:check — or just `npm run check`)
+must pass before any commit is accepted — see
+[CONTRIBUTING.md](./CONTRIBUTING.md). CI additionally runs `npm run lint` and
+`npm run format:check` ahead of the aggregate gate.
 
 ## Module format — read this first (ADR 0001)
 
@@ -81,8 +99,9 @@ Bare specifiers (`zod`, `vitest/config`, `node:crypto`) need no suffix — the
 - Behavior notes live as short comments in the test files (see
   `tests/llm-client.test.ts`, `tests/agent-loop.test.ts`) mirroring the M0/M1
   findings.
-- The **live** path is never tested in CI directories: it is `npm run smoke`
-  and, later (M4), a separate live-smoke job. CI stays fixture-based.
+- The **live** path is never tested in CI: it is `npm run smoke` (and the
+  daemon/CLI entry points). CI stays fixture-based via
+  `npm run eval:trajectories` and the hermetic suites.
 
 ## Build layout
 
@@ -108,3 +127,9 @@ dist/                emitted ESM + .d.ts + .map files (mirrors src/ layout)
 | Tool registration → OpenAI schema | `src/core/tools/registry.ts` |
 | Arg validation, timeout, structured outcomes | `src/core/tools/executor.ts` |
 | Echo Ops prompt + wiring | `src/agents/echo-ops/` |
+| Run records, events, correlation, cost | `src/core/tracing/` |
+| Approval gate + mutation budget | `src/core/tools/executor.ts`, `src/core/agent-loop.ts` |
+| Gmail client, tools, account store | `src/tools/gmail/` |
+| Triage workflow, policy, labels, rollback, daemon | `src/agents/gmail-assistant/` |
+| Studio control plane + dashboard | `src/server/` |
+| Evaluations and trajectory fixtures | `src/evals/` |

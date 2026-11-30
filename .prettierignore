@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+data/
+package-lock.json
+*.tgz
+
+# Markdown, workflow, and skill docs are intentionally left unformatted so that
+# prose diffs stay reviewable.
+*.md
+.github/
+.agents/
+LICENSE

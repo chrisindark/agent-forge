@@ -13,5 +13,11 @@ export default defineConfig({
     // Tests import `describe`/`it`/`expect` from "vitest" explicitly, so no globals.
     globals: false,
     environment: "node",
+    coverage: {
+      provider: "v8",
+      reporter: ["text", "json-summary", "html"],
+      include: ["src/**/*.ts"],
+      exclude: ["src/**/types.ts", "src/**/index.ts", "src/smoke.ts", "dist/**", "tests/**"],
+    },
   },
 });

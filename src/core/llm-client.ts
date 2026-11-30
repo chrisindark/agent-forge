@@ -65,11 +65,13 @@ export interface LlmLike {
 interface WireMessage {
   role: string;
   content: string | null;
-  tool_calls?: {
-    id: string;
-    type?: string;
-    function?: { name?: string; arguments?: string };
-  }[] | null;
+  tool_calls?:
+    | {
+        id: string;
+        type?: string;
+        function?: { name?: string; arguments?: string };
+      }[]
+    | null;
   tool_call_id?: string | null;
 }
 
@@ -133,7 +135,8 @@ export class LlmClient implements LlmLike {
       // Network/HTTP failures: surface latency + request id for correlation.
       if (err instanceof GatewayError && err.status !== 0) throw err;
       throw new GatewayError({
-        message: err instanceof GatewayError ? err.message : `LLM call failed: ${(err as Error).message}`,
+        message:
+          err instanceof GatewayError ? err.message : `LLM call failed: ${(err as Error).message}`,
         status: err instanceof GatewayError ? err.status : 0,
         kind: err instanceof GatewayError ? err.kind : "network",
         retryAfterMs: err instanceof GatewayError ? err.retryAfterMs : undefined,

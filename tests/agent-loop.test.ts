@@ -79,7 +79,12 @@ describe("runAgent", () => {
   it("returns the final answer when the model calls no tools", async () => {
     const llm = new FakeLlm([finalResp("hello there")]);
     const result = await runAgent("hi", baseOpts(llm));
-    expect(result).toMatchObject({ ok: true, content: "hello there", steps: 1 });
+    expect(result).toMatchObject({
+      ok: true,
+      content: "hello there",
+      steps: 1,
+      terminationReason: "completed",
+    });
     expect(result.usage.total_tokens).toBe(10);
     // Transcript: system + user only (no assistant echo needed).
     expect(llm.requests[0]!.messages.map((m) => m.role)).toEqual(["system", "user"]);
@@ -100,12 +105,7 @@ describe("runAgent", () => {
 
     // Second request must contain the assistant message WITH tool_calls and the tool result.
     const second = llm.requests[1]!;
-    expect(second.messages.map((m) => m.role)).toEqual([
-      "system",
-      "user",
-      "assistant",
-      "tool",
-    ]);
+    expect(second.messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "tool"]);
     const assistant = second.messages[2]!;
     expect(assistant.tool_calls?.[0]?.function.name).toBe("echo");
     const toolMsg = second.messages[3]!;
@@ -151,6 +151,7 @@ describe("runAgent", () => {
     const result = await runAgent("loop", baseOpts(llm, { maxSteps: 3 }));
 
     expect(result.ok).toBe(false);
+    expect(result.terminationReason).toBe("max_steps_exceeded");
     expect(result.error).toMatch(/MAX_STEPS \(3\) exceeded/);
     expect(result.steps).toBe(3);
     expect(llm.requests).toHaveLength(3);
@@ -158,12 +159,33 @@ describe("runAgent", () => {
 
   it("stops when the token budget is exhausted", async () => {
     const llm = new FakeLlm([
-      resp({ message: { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "echo", arguments: '{"text":"x"}' } }] }, finishReason: "tool_calls", usage: usage(60) }),
-      resp({ message: { role: "assistant", content: null, tool_calls: [{ id: "c2", type: "function", function: { name: "echo", arguments: '{"text":"y"}' } }] }, finishReason: "tool_calls", usage: usage(60) }),
+      resp({
+        message: {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            { id: "c1", type: "function", function: { name: "echo", arguments: '{"text":"x"}' } },
+          ],
+        },
+        finishReason: "tool_calls",
+        usage: usage(60),
+      }),
+      resp({
+        message: {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            { id: "c2", type: "function", function: { name: "echo", arguments: '{"text":"y"}' } },
+          ],
+        },
+        finishReason: "tool_calls",
+        usage: usage(60),
+      }),
     ]);
     const result = await runAgent("spend", baseOpts(llm, { budgetTokens: 100 }));
 
     expect(result.ok).toBe(false);
+    expect(result.terminationReason).toBe("token_budget_exceeded");
     expect(result.error).toMatch(/Token budget exceeded/);
     expect(result.usage.total_tokens).toBe(120);
     expect(llm.requests).toHaveLength(2);
@@ -176,6 +198,7 @@ describe("runAgent", () => {
     const result = await runAgent("cancelled", baseOpts(llm, { signal: controller.signal }));
 
     expect(result.ok).toBe(false);
+    expect(result.terminationReason).toBe("aborted");
     expect(result.error).toMatch(/aborted/);
     expect(llm.requests).toHaveLength(0);
   });
@@ -187,8 +210,15 @@ describe("runAgent", () => {
       },
     };
     const { registry, executor } = echoRegistry();
-    const result = await runAgent("x", { llm: failing, registry, executor, systemPrompt: "s", model: "m" });
+    const result = await runAgent("x", {
+      llm: failing,
+      registry,
+      executor,
+      systemPrompt: "s",
+      model: "m",
+    });
     expect(result.ok).toBe(false);
+    expect(result.terminationReason).toBe("error");
     expect(result.error).toBe("gateway exploded");
   });
 
@@ -197,5 +227,112 @@ describe("runAgent", () => {
     await runAgent("hi", baseOpts(llm));
     expect(llm.requests[0]!.toolChoice).toBe("auto");
     expect(llm.requests[0]!.tools?.[0]?.function.name).toBe("echo");
+  });
+
+  describe("M5 Hardening: Mutation Budget & Approval Gates", () => {
+    function mutatingRegistry(): { registry: ToolRegistry; executor: ToolExecutor } {
+      const registry = new ToolRegistry().register({
+        name: "modify_state",
+        description: "Mutating tool that alters state",
+        mutating: true,
+        schema: z.object({ value: z.string() }),
+        handler: async ({ value }) => ({ updated: value }),
+      });
+      return { registry, executor: new ToolExecutor(registry, 1000) };
+    }
+
+    it("feeds mutation_budget_exceeded back to model by default so it can adapt", async () => {
+      const { registry, executor } = mutatingRegistry();
+      const llm = new FakeLlm([
+        toolCallResp("modify_state", { value: "test" }),
+        finalResp("I cannot mutate state because the budget was exceeded."),
+      ]);
+
+      const result = await runAgent("modify", {
+        llm,
+        registry,
+        executor,
+        systemPrompt: "agent",
+        model: "m",
+        mutationBudget: 0, // 0 mutations allowed
+      });
+
+      expect(result.ok).toBe(true);
+      expect(result.terminationReason).toBe("completed");
+      expect(result.content).toBe("I cannot mutate state because the budget was exceeded.");
+      const toolMsg = llm.requests[1]!.messages[3]!;
+      expect(JSON.parse(toolMsg.content!)).toMatchObject({
+        ok: false,
+        error: { code: "mutation_budget_exceeded" },
+      });
+    });
+
+    it("halts immediately with mutation_budget_exceeded when failFastOnMutationViolation is enabled", async () => {
+      const { registry, executor } = mutatingRegistry();
+      const llm = new FakeLlm([toolCallResp("modify_state", { value: "test" })]);
+
+      const result = await runAgent("modify", {
+        llm,
+        registry,
+        executor,
+        systemPrompt: "agent",
+        model: "m",
+        mutationBudget: 0,
+        failFastOnMutationViolation: true,
+      });
+
+      expect(result.ok).toBe(false);
+      expect(result.terminationReason).toBe("mutation_budget_exceeded");
+      expect(result.error).toMatch(/Mutation budget exceeded/);
+    });
+
+    it("halts immediately with approval_rejected when approvalHandler returns false and failFast is enabled", async () => {
+      const { registry, executor } = mutatingRegistry();
+      const llm = new FakeLlm([toolCallResp("modify_state", { value: "unsafe" })]);
+
+      const result = await runAgent("modify", {
+        llm,
+        registry,
+        executor,
+        systemPrompt: "agent",
+        model: "m",
+        approvalHandler: async () => false, // Denied
+        failFastOnMutationViolation: true,
+      });
+
+      expect(result.ok).toBe(false);
+      expect(result.terminationReason).toBe("approval_rejected");
+      expect(result.error).toMatch(/Approval denied/);
+    });
+
+    it("allows mutating tools when within budget and approvalHandler returns true", async () => {
+      const { registry, executor } = mutatingRegistry();
+      const llm = new FakeLlm([
+        toolCallResp("modify_state", { value: "safe" }),
+        finalResp("State updated successfully."),
+      ]);
+
+      const result = await runAgent("modify", {
+        llm,
+        registry,
+        executor,
+        systemPrompt: "agent",
+        model: "m",
+        mutationBudget: 2,
+        approvalHandler: async (req) => {
+          expect(req.toolName).toBe("modify_state");
+          return true;
+        },
+      });
+
+      expect(result.ok).toBe(true);
+      expect(result.terminationReason).toBe("completed");
+      expect(result.content).toBe("State updated successfully.");
+      const toolMsg = llm.requests[1]!.messages[3]!;
+      expect(JSON.parse(toolMsg.content!)).toMatchObject({
+        ok: true,
+        result: { updated: "safe" },
+      });
+    });
   });
 });

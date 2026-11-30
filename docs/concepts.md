@@ -75,7 +75,7 @@ Every stop emits `RunEvent.run_finished` with `ok`/`steps`/`usage`/`error`.
 `onEvent` receives a `RunEvent` per lifecycle moment:
 `run_started` → per step: `llm_call` (model, latency, usage, `cacheInfo`,
 `requestId`) and `tool_call` (name, ok, duration, error) → `run_finished`.
-This stream is the seed of M3's run tracer (JSONL records) and eval replay.
+`RunTracer` consumes this stream for JSONL run records and eval replay.
 
 ## Identifier model (see ADR 0002)
 

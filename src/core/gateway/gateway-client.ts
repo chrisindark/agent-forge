@@ -50,9 +50,7 @@ export class GatewayClient {
       this.check("/api/v1/health/celery", signal),
     ]);
     const checks = { ready, worker, celery };
-    const degraded = (
-      Object.entries(checks) as [keyof GatewayHealth & string, ServiceCheck][]
-    )
+    const degraded = (Object.entries(checks) as [keyof GatewayHealth & string, ServiceCheck][])
       .filter(([, c]) => !c.ok)
       .map(([name]) => name);
     return { ...checks, degraded };
@@ -63,11 +61,25 @@ export class GatewayClient {
     return this.request<T>(path, { method: "GET" }, signal);
   }
 
-  async request<T>(
-    path: string,
-    init: RequestInit,
-    signal?: AbortSignal,
-  ): Promise<T> {
+  /**
+   * POST a JSON body with auth headers and GatewayError mapping.
+   *
+   * Used by the read-only retrieval diagnostics that the gateway exposes as
+   * POST endpoints (`exact-search`, verifier rerank).
+   */
+  async post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+    return this.request<T>(
+      path,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+      signal,
+    );
+  }
+
+  async request<T>(path: string, init: RequestInit, signal?: AbortSignal): Promise<T> {
     const { data } = await this.requestDetailed<T>(path, init, signal);
     return data;
   }
@@ -103,8 +115,17 @@ export class GatewayClient {
           cause: err,
         });
       }
+      // Node surfaces the real network failure (ECONNREFUSED, ENOTFOUND, …)
+      // on `cause`; nothing about it is typed, so narrow it field by field.
+      const cause = (err as { cause?: { code?: unknown; hostname?: unknown; port?: unknown } })
+        ?.cause;
+      const detailParts: string[] = [];
+      if (typeof cause?.code === "string") detailParts.push(cause.code);
+      if (typeof cause?.hostname === "string") detailParts.push(cause.hostname);
+      if (typeof cause?.port === "number") detailParts.push(`port ${cause.port}`);
+      const detail = detailParts.length > 0 ? ` (${detailParts.join(" ")})` : "";
       throw new GatewayError({
-        message: `Gateway unreachable: ${(err as Error).message}`,
+        message: `Gateway unreachable at ${this.baseUrl}: ${(err as Error).message}${detail}`,
         status: 0,
         kind: "network",
         cause: err,

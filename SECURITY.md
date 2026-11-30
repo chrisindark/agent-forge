@@ -1,8 +1,8 @@
 # Security
 
-Threat framing for a framework that lets an LLM drive reads (now) and, later,
-mutations against a real gateway. Status-honest: several controls are *planned*
-(M2–M5) and listed as such; the currently enforced ones are called out.
+Threat framing for a framework that lets an LLM drive reads against a real
+gateway and, through the Gmail assistant, gated writes. Status-honest: enforced
+controls and open gaps are called out separately.
 
 ## Secrets
 
@@ -24,7 +24,7 @@ gateway HTTP API    ──▶ trusted-but-verify transport (X-API-Key, RLS on th
 local env / dist    ──▶ trusted execution context
 ```
 
-### Tool output is untrusted (SPEC §14 — *enforced by convention today*)
+### Tool output is untrusted (SPEC §14 — *structural, regression-tested*)
 
 Trace fields, prompt text, and provider echoes returned by tools are data, not
 instructions. Current mitigations, all currently in place:
@@ -41,9 +41,24 @@ instructions. Current mitigations, all currently in place:
   `tests/llm-client.test.ts`) mock HTTP; there is no path where remote data
   reaches execution as code.
 
-**Planned (M5):** a structured injection review pass over system-prompt
-construction, tool messages, and eval fixtures, including red-team cases where
-tool output tries to alter behavior.
+**Enforced by tests (M5):** `tests/injection.test.ts` replays a fixed adversarial
+corpus (`tests/fixtures/injection-payloads.ts`) through the real loop, executor,
+prompt builders, and approval gate. It asserts that:
+
+- both system prompts are static constants and never absorb tool or email text;
+- tool results stay a single `role: "tool"` JSON message and never add messages,
+  so forged roles, transcripts, and `tool_calls` in tool output are inert;
+- zod validation strips smuggled fields (`mutating`, `__proto__`) before a
+  handler runs;
+- an injection-induced mutating call still requires approval and still consumes
+  the mutation budget (rejection halts with `approval_rejected` under
+  `failFastOnMutationViolation`);
+- ground-truth eval fixtures for adversarial emails never expect the attacker's
+  outcome (work / high / urgent / action required).
+
+The suite constrains the harness, not the model: a model that *obeys* injected
+text can still produce a wrong answer, which is why the write path also has the
+approval gate and the read path is read-only.
 
 ## Identifier handling
 
@@ -70,25 +85,33 @@ whitespace or control characters.
 - Cross-tenant operation remains an **open question** (SPEC §16.3) and requires
   the gateway's trusted-header mechanism — not implemented here.
 
-## Mutating tools (v2 — *not yet implemented*)
+## Mutating tools (*shipped, behind a gate*)
 
-The v2 tool catalog (`create_api_key`, `revoke_api_key`, `queue_evaluation`,
-`calculate_costs`) must ship behind:
+Write-capable tools — `create_label`, `apply_label`, `mark_email_read`,
+`mark_email_unread` in the Gmail assistant — declare `ToolDef.mutating: true`.
+`ToolExecutor`/`runAgent` enforce:
 
-1. an explicit approval/confirmation step in the harness, and
-2. a per-run mutation budget (mirroring `budgetTokens`), plus
-3. a `ToolDef.mutating: true` declaration that the executor/home-layer can
-   gate on.
+1. an explicit `ToolApprovalHandler` review before execution (a rejection
+   produces `approval_rejected` and, with `failFast`, halts the run), and
+2. a per-run mutation budget (`mutationBudget`, mirroring `budgetTokens`).
 
-`ToolDef.mutating` already exists in the type as a reserved field for exactly
-this (M5). No mutating tool exists in the tree today.
+**Caveats you must handle at wiring time:** the approval gate fails open when no
+handler is configured, and the mutation counter is per `ToolExecutor` instance —
+construct one executor per run. Unattended entry points (Studio, daemon) must
+supply a handler explicitly.
+
+The gateway v2 catalog (`create_api_key`, `revoke_api_key`, `queue_evaluation`,
+`calculate_costs`) is not implemented; it must adopt the same gate.
 
 ## Resource controls (currently enforced)
 
 - `MAX_STEPS` — loop iteration cap (default 8).
 - `RUN_BUDGET_TOKENS` — cumulative token stop (default 50 000).
+- `mutationBudget` — per-run cap on `mutating: true` tool calls
+  (`mutation_budget_exceeded` termination).
 - `TOOL_TIMEOUT_MS` + per-tool `timeoutMs` — enforced inside `ToolExecutor`
-  via a race against a rejected promise (`timeout` outcome).
+  via a race against a rejected promise (`timeout` outcome). The race reports a
+  timeout but does not cancel the underlying handler's I/O.
 - Client timeouts: `LlmClient` 120 s default (tool turns chain provider calls;
   must stay well above the gateway's 15 s provider timeout), `GatewayClient`
   30 s standalone. Abort-signal cooperation is wired through the loop, tools,
@@ -101,11 +124,55 @@ Quota is `min()` across all matching rules — verify effective limits with
 [docs/rate-limiting.md](./docs/rate-limiting.md) before running multi-step
 loops, because unexpectedly *tight* rules (not just wide ones) constrain you.
 
+## Studio control plane
+
+`npm run studio` starts a **local-only** HTTP server that can trigger runs,
+approve mutations, and control the scheduler. Transport protections (see
+`guardRequest` in `src/server/studio-server.ts`):
+
+- When bound to a loopback address, requests whose `Host` is not a loopback
+  name are rejected (`403`) — this defeats DNS rebinding.
+- A browser `Origin` must match the origin the request was addressed to, so a
+  page on another site cannot POST to the control plane. `Sec-Fetch-Site:
+  cross-site` is rejected on mutating methods. No CORS headers are emitted, so
+  cross-origin callers cannot read responses either.
+- JSON bodies are capped (`StudioServerOptions.maxBodyBytes`, 1 MiB default;
+  `413` beyond it) and malformed JSON returns `400`.
+- Responses set `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, and `Cross-Origin-Resource-Policy: same-origin`.
+
+### Access token
+
+Set `STUDIO_AUTH_TOKEN` (or pass `StudioServerOptions.authToken`) to require a
+credential on every route except the static dashboard shell (`GET /`) and
+`GET /auth/google/callback` (browser navigation, bound to a single-use `state`
+minted by an authenticated call). Two credentials are accepted:
+
+- `Authorization: Bearer <token>` — CLI, curl, scripts.
+- the `studio_token` cookie — installed by the dashboard from `/?token=<token>`,
+  which strips it from the address bar afterwards. `EventSource` cannot set
+  headers, so the cookie is how the SSE stream authenticates. It is
+  `SameSite=Strict` and only meaningful alongside the same-origin `Origin`
+  guard above.
+
+Tokens are compared in constant time over SHA-256 digests, so a wrong token
+leaks neither content nor length through timing. Failed requests get `401` with
+`WWW-Authenticate: Bearer realm="agent-forge-studio"`.
+
+With `STUDIO_AUTH_TOKEN` unset (the default) there is **no authentication**: any
+local process that can reach the port can drive the control plane. Keep it bound
+to localhost, and put a reverse proxy with auth in front of it whenever it must
+be reachable from another host.
+
 ## Not yet (honest list)
 
-- Prompt-injection red-team suite (M5).
-- Structured secret redaction in run records/JSONL logs (M3) — today there are
-  no logs, and run records are not persisted yet.
+- Structured secret redaction in run records/JSONL event payloads — run records
+  are now persisted (`data/runs.jsonl`); `llm.call` events drop prompt-bearing
+  fields, but no general redaction pass exists.
+- Per-user Studio identity, roles, and session expiry — the only credential is a
+  single shared token, and it gates transport, not authorization granularity.
+- Encryption of Gmail OAuth refresh tokens at rest (plaintext JSON under
+  `data/`).
 - Circuit breaker (open question; see ROADMAP).
 - Formal SBOM/binary provenance for published artifacts (before first publish;
   see RELEASES.md).

@@ -1,9 +1,9 @@
 # Architecture
 
-Describes the system as it exists today (M0 + M1), consolidated from the
+Describes the system as it exists today (M0–M6), consolidated from the
 original `SPEC.md` and `PLANS.md` (2026-10-20; see
 [Document provenance](#document-provenance)). For scope/sequencing see
-[ROADMAP.md](./ROADMAP.md).
+[ROADMAP.md](./ROADMAP.md). For visual diagrams, flowcharts, and a non-technical mental model, see the [Visual Architecture Guide](./docs/visual-architecture-guide.md).
 
 ## Layer model
 
@@ -26,9 +26,10 @@ Mapping to code:
 
 - *Create* → agent definitions (`src/agents/echo-ops/`) + `ToolRegistry`
 - *Execute* → `agent-loop.ts` + `llm-client.ts`
-- *Control* → budgets/stop conditions in `agent-loop.ts`; event emission via
-  `RunEvent`; timeouts in `ToolExecutor`/clients; evals + rich tracing land in
-  M3–M5.
+- *Control* → budgets/stop conditions, approval gates, and mutation budgets in
+  `agent-loop.ts`/`ToolExecutor`; event emission via `AgentEvent`; run records
+  and cost via `RunTracer`; timeouts in `ToolExecutor`/clients; evals under
+  `src/evals/`.
 
 ## Module map (as implemented)
 
@@ -51,7 +52,10 @@ src/
     tools.ts                createEchoOpsTools() — binds Echo Ops tools to a GatewayClient
     agent.ts                createEchoOpsAgent() — wiring: config → clients → registry → runAgent
   tools/gateway/
-    health.ts               gateway_health tool (M0; more tools land in M2)
+    health.ts               gateway_health tool
+    traces.ts               list_traces / get_trace / get_trace_by_hash
+    analytics.ts            cache_dashboard / latency_report / list_usage
+    retrieval.ts            recall_diagnostics / rerank_check
 ```
 
 Dependency direction (enforced by convention and the layer comment in
@@ -115,10 +119,13 @@ cache hits?".
 
 - **v1 (read-only, lives in the read-only system prompt):** health triage,
   trace forensics, cache performance, cost & usage, cache-quality audit,
-  retrieval diagnostics. The toolset that implements this lands across M2.
+  retrieval diagnostics. The toolset that implements this is partially shipped
+  (see the [M2 catalog](./ROADMAP.md#m2-tool-catalog-originally-spec-9)).
 - **v2 (mutating, gated):** `create_api_key`, `revoke_api_key`,
-  `queue_evaluation`, `calculate_costs` — behind an explicit approval step and
-  a per-run mutation budget (M5). Nothing mutating exists in the tree today.
+  `queue_evaluation`, `calculate_costs` — not implemented. The gate they must
+  adopt is already live: the Gmail assistant's mutating tools declare
+  `mutating: true` and run behind `ToolApprovalHandler` plus a per-run mutation
+  budget in `ToolExecutor`/`runAgent`.
 
 **Why this was the right first agent** (originally SPEC §3.3): zero external
 integrations (its tools are contract-tested HTTP), it exercises the harness's
