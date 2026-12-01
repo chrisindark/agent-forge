@@ -128,6 +128,17 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   repo. `tests/package-metadata.test.ts` guards those invariants, including that
   any future `bin` entry resolves into `dist/` rather than TypeScript sources.
 
+- **Gateway contract capture** — `npm run contract:gateway`
+  (`scripts/gateway-contract.mjs`) reads `$GATEWAY_URL/openapi.json` and prints the
+  API-key/evaluation/cost paths, body/response schema names, and matching
+  component schemas, so the M5 contract table can be filled from the gateway
+  itself instead of guessed.
+- **Repeatable live daemon smoke** — `scripts/stub-gateway.mjs` serves a
+  loopback-only, OpenAI-compatible stub that returns one fixed classification per
+  thread, and `DEVELOPMENT.md` now has recipes for a real-gateway cycle, a
+  stub-model cycle against the real inbox, cron firing with graceful `SIGTERM`,
+  and the contract capture.
+
 ### Fixed
 
 - **`daemon --once` fails closed** — a single-cycle run that ends in a failed cycle

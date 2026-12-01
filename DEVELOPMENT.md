@@ -30,6 +30,7 @@ npm test                  # hermetic; works with no gateway at all
 | `npm run format:check` | Prettier `--check`, used by CI | no |
 | `npm run check` | the aggregate gate: `typecheck && test && build && docs:check` | no |
 | `npm run smoke` | `tsx src/smoke.ts` — live single-turn probe hitting a real gateway | **yes** |
+| `npm run contract:gateway` | prints the gateway's API-key/evaluation/cost OpenAPI routes for the M5 contract table | **yes** |
 | `npm run eval` | classification evaluation over the fixture dataset | no |
 | `npm run eval:trajectories` | deterministic trajectory assertions over recorded fixtures | no |
 | `npm run studio` | embedded Studio control plane on `http://localhost:3000` | no (live runs do) |
@@ -87,6 +88,66 @@ Bare specifiers (`zod`, `vitest/config`, `node:crypto`) need no suffix — the
   throw.
 - **Backticks for code, actual TypeScript in examples.** Reference symbols with
   their file when the doc is non-obvious.
+
+## Live verification (never in CI)
+
+Unit tests inject every network boundary. These recipes exercise the real
+processes by hand; each needs a running gateway and Gmail credentials unless
+noted otherwise. Dry-run still **writes** triage rows and checkpoints to
+`data/tenants/{tenant}/triage.db`, and reads the real inbox — it only skips
+label/archive/read mutations.
+
+### Gateway + model
+
+```bash
+npm run smoke
+```
+
+### One daemon cycle against the real gateway
+
+```bash
+npm run daemon -- --once --dry-run --limit=1 --events=off
+echo "exit=$?"   # 0 only when the cycle succeeded; a failed cycle prints the
+                 # structured error and exits 1
+```
+
+### One daemon cycle with a stub model (real Gmail, no gateway spend)
+
+`scripts/stub-gateway.mjs` is a loopback-only OpenAI-compatible stub that
+answers with one fixed classification per thread. Start it in one shell, run
+the real daemon in another, then stop it:
+
+```bash
+node scripts/stub-gateway.mjs &
+GATEWAY_URL=http://127.0.0.1:8731 npm run daemon -- \
+  --once --dry-run --limit=2 --batch=2 --events=off
+kill %1
+```
+
+Expected: `Cycle #1 complete (✓ OK) ... scanned=2, processed=2 ... tokens=30`
+(the token counts are synthetic) and exit `0`.
+
+### Cron firing and graceful shutdown
+
+```bash
+timeout -s TERM 80 npm run daemon -- \
+  --schedule="* * * * *" --dry-run --limit=1 --events=off
+```
+
+Expect cycles at exact minute boundaries, `Received SIGTERM`, `Daemon stopped
+cleanly`, no `data/tenants/{tenant}/daemon.lock` afterwards, and exit `124`
+from `timeout` (it sent the signal).
+
+### M5 gateway contract capture
+
+```bash
+npm run contract:gateway
+```
+
+Prints the API-key/evaluation/cost paths, request-body and response schema
+names, and matching component schemas from `$GATEWAY_URL/openapi.json`. Record
+them in [`docs/m5-mutating-tools.md`](./docs/m5-mutating-tools.md) §3 before
+writing a mutating tool.
 
 ## Testing approach
 

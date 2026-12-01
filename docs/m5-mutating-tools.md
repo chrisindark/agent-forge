@@ -71,11 +71,12 @@ The local gateway was unreachable when this was last checked
 filled from this machine. With it running, the authoritative source is its schema:
 
 ```bash
-curl -s "$GATEWAY_URL/openapi.json" \
-  | jq '.paths | with_entries(select(.key | test("api-key|evaluat|cost")))'
+npm run contract:gateway   # scripts/gateway-contract.mjs
 ```
 
-If `/openapi.json` is not exposed, read the route modules in the echo-gate repo. Record
+It prints the matching paths, request-body and response schema names, and the
+component schemas; the raw schema is also at `$GATEWAY_URL/openapi.json`. If that
+is not exposed, read the route modules in the echo-gate repo. Record
 what you find in the table above before writing any handler, and note the gateway
 version/commit the shapes came from.
 
