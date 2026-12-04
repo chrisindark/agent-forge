@@ -6,8 +6,8 @@ see [ARCHITECTURE.md](../ARCHITECTURE.md).
 ## Agents and runs
 
 - An **agent** is a definition: system prompt + tool set + generation settings
-  (`agents/echo-ops/` is the reference implementation — "a new agent is only a
-  prompt + tool list").
+  (`agents/gmail-assistant/` is the reference implementation — "a new agent is
+  only a prompt + tool list").
 - A **run** is one execution of that agent against one user message:
   `runAgent(userMessage, opts)` → `AgentResult { ok, content, steps, usage, error? }`.
 - A **step** is one LLM call plus the tool round it triggers. `MAX_STEPS`
@@ -45,7 +45,7 @@ interface ToolDef<A = unknown> {
   parameters?: JSONSchema;   // model-facing OpenAI "parameters" (derived from schema when omitted)
   handler: (args: A, ctx: ToolContext) => Promise<unknown>;
   timeoutMs?: number;        // per-tool override; otherwise executor default (TOOL_TIMEOUT_MS)
-  mutating?: boolean;        // reserved for the v2 approval gate — nothing mutating ships yet
+  mutating?: boolean;        // approval gate + per-run mutation budget
 }
 ```
 
@@ -91,6 +91,6 @@ Every stop emits `RunEvent.run_finished` with `ok`/`steps`/`usage`/`error`.
 The core (`core/`) speaks only OpenAI-compatible shapes. Echo Gate-specific
 inputs — `service_name` (= provider), `session_id` (cache scope), model
 allowlist, `cache_info` introspection — are injected at wiring time
-(`agents/echo-ops/agent.ts`) or captured opaquely (`cacheInfo?: unknown`).
+(`agents/gmail-assistant/agent.ts`) or captured opaquely (`cacheInfo?: unknown`).
 Consequences of that design, and the gateway's cache behavior itself:
 [caching.md](./caching.md).

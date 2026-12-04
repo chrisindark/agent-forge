@@ -1,6 +1,6 @@
 # Agent Forge Priorities & Active Work Queue
 
-**Status:** M0–M6 shipped, including the full nine-tool M2 catalog and the M5 prompt-injection red-team suite. Outstanding: the deferred gateway v2 mutating tools — see [`docs/limitations.md`](docs/limitations.md).  
+**Status:** M0–M6 shipped, including the full nine-tool M2 catalog and the M5 prompt-injection red-team suite. Outstanding work: see [`docs/limitations.md`](docs/limitations.md).  
 **Baseline Quality Gate:** `npm run typecheck && npm test && npm run build && npm run docs:check`  
 **Rules:**
 1. Work top to bottom. Implement one priority item or bounded slice at a time.
@@ -11,8 +11,8 @@
 
 ## Active Priorities
 
-### P0 — M2 Echo Ops Tool Catalog & Gmail Assistant Triaging
-- [x] **M2 Echo Ops Diagnostic Tools**: Implement remaining read-only diagnostic tools from the M2 catalog: `list_traces`, `get_trace`, `get_trace_by_hash`, `cache_dashboard`, `latency_report`, `list_usage`, `recall_diagnostics`, and `rerank_check`.
+### P0 — M2 Gateway Tool Catalog & Gmail Assistant Triaging
+- [x] **M2 Gateway Diagnostic Tools**: Implement remaining read-only diagnostic tools from the M2 catalog: `list_traces`, `get_trace`, `get_trace_by_hash`, `cache_dashboard`, `latency_report`, `list_usage`, `recall_diagnostics`, and `rerank_check`.
 - [x] **Gmail Assistant Phase 3 Classification**: Implement structured email classification schema with Ollama/Qwen model and triage prompt (`src/agents/gmail-assistant/prompt.ts`).
 - [x] **Gmail Assistant Phase 4 Tools**: Implement Gmail tool catalog (`list_emails`, `get_email`, `list_labels`, `create_label`, `apply_label`) with Zod schemas, decoded email payloads, mutating tool tagging, and hermetic Vitest suites (`src/tools/gmail/`, `src/agents/gmail-assistant/tools.ts`).
 - [x] **Gmail Assistant Phase 5 Classification Workflow**: Implement bounded batch classification workflow, deterministic inbox safety policy, dry-run reporting, label creation/application, and pagination plumbing (`src/agents/gmail-assistant/workflow.ts`, `src/agents/gmail-assistant/policy.ts`).

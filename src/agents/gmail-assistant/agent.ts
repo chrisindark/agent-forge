@@ -2,8 +2,8 @@
  * Gmail Assistant agent definition — system prompt + tool set + runtime wiring.
  *
  * Implements Phase 1 & Phase 3 of GMAIL_ASSISTANT_AGENT_ROADMAP.md.
- * Follows the createEchoOpsAgent factory pattern, reusing the provider-agnostic
- * agent runtime (runAgent, ToolRegistry, ToolExecutor, LlmClient).
+ * Follows the provider-agnostic agent factory pattern (config → clients →
+ * registry → runAgent) shared by every agent in this repo.
  */
 import type { AppConfig } from "../../core/config.js";
 import { runAgent } from "../../core/agent-loop.js";

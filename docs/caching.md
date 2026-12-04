@@ -70,7 +70,7 @@ alone can't do it.
 
 The gateway evaluates cache quality; suspect entries can be found via
 `evaluation_status=FAILED`, `is_false_positive=true`, or low relevance/
-entailment scores. Echo Ops's "cache-quality audit" capability summarizes
+entailment scores. The read-only diagnostics catalog's "cache-quality audit" workflow summarizes
 those and flags thresholds to review. Until the tools ship, audit against the
 API directly or via `list_traces`.
 

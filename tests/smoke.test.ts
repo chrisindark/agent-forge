@@ -8,7 +8,6 @@ import { ToolExecutor } from "../src/core/tools/executor.js";
 import { ToolRegistry } from "../src/core/tools/registry.js";
 import { createGatewayHealthTool } from "../src/tools/gateway/health.js";
 import { loadConfig } from "../src/core/config.js";
-import { createEchoOpsAgent } from "../src/agents/echo-ops/agent.js";
 
 const gateway = {
   "/api/v1/health/ready": new Response(JSON.stringify({ status: "ok" }), { status: 200 }),
@@ -82,16 +81,5 @@ describe("M0 smoke (hermetic)", () => {
     expect(body.model).toBe("openai/gpt-oss-20b");
     expect(body.choices[0]!.message.content).toBe("pong");
     expect(body.cache_info.source).toBe("llm");
-  });
-
-  it("creates and runs an EchoOpsAgent hermetically", async () => {
-    const config = loadConfig({ GATEWAY_API_KEY: "eg_test" });
-    const agent = createEchoOpsAgent({ config, fetchImpl: mockFetch() });
-    expect(agent.systemPrompt).toContain("Echo Gate");
-    expect(agent.registry.has("gateway_health")).toBe(true);
-
-    const res = await agent.run("ping");
-    expect(res.ok).toBe(true);
-    expect(res.content).toBe("pong");
   });
 });

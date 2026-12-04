@@ -24,8 +24,8 @@ Target layout backing this:
 ```
 src/
   core/      # zero framework deps: types, config, llm-client, loop, registry, executor, tracer, errors
-  tools/     # gateway adapter + Echo Ops tools (pure functions)
-  agents/    # agent definitions (echo-ops first)
+  tools/     # gateway adapter + diagnostics tools (pure functions)
+  agents/    # agent definitions
   cli.ts
 server/      # (later) NestJS control plane wrapping core
 tests/
@@ -40,7 +40,7 @@ tests/
   - **hermetic eval fixtures** — calling `agent-loop` directly with no
     test-module bootstrap.
 - The README's **Control** layer — dashboard, run APIs, approval gates for the
-  v2 mutating tools, policy/audit DI — is where NestJS earns its keep. Adding
+  mutating tools, policy/audit DI — is where NestJS earns its keep. Adding
   it as a wrapper around `AgentRunner` means the runtime never has to know.
 
 ## Alternatives considered

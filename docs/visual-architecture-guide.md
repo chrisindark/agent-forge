@@ -38,7 +38,7 @@ If you strip away the framework jargon, Agent Forge operates like a **General Co
 - **The Foreman (`src/core/agent-loop.ts`)**: Manages the job. It watches the clock, accounts for token usage, verifies step limits, and passes messages back and forth.
 - **The Brain (`src/core/llm-client.ts` calling Groq/GPT)**: Does the reasoning. It does *not* touch databases or servers directly; it only reads transcripts and emits requests: *"To answer this, I need to call tool X with arguments Y"*.
 - **The Safe Toolkit (`src/core/tools/`)**: Executes the actions requested by the Brain. If a tool fails (e.g. server down or bad input), it handles the error cleanly and reports back: *"Tool failed because of Z"*, allowing the Brain to adjust.
-- **The Specialist / Agent (`src/agents/echo-ops/`)**: A personality profile and toolkit bundle. "Echo Ops" is an agent specialized in diagnosing Echo Gate health and traces.
+- **The Specialist / Agent (`src/agents/gmail-assistant/`)**: A personality profile and toolkit bundle. "Gmail Assistant" is the shipped agent; the gateway diagnostics catalog is its toolkit-only counterpart.
 
 ---
 
@@ -54,9 +54,9 @@ flowchart TD
     end
 
     subgraph AGENTS["Agent Layer (The Specialists)"]
-        EchoOps["Echo Ops Agent (src/agents/echo-ops/agent.ts)"]
-        OpsPrompt["System Prompt: Rules & Persona (src/agents/echo-ops/prompt.ts)"]
-        OpsTools["Tool Bindings (src/agents/echo-ops/tools.ts)"]
+        GmailAgent["Gmail Assistant Agent (src/agents/gmail-assistant/agent.ts)"]
+        GmailPrompt["System Prompt: Rules & Persona (src/agents/gmail-assistant/prompt.ts)"]
+        GmailTools["Tool Bindings (src/agents/gmail-assistant/tools.ts)"]
     end
 
     subgraph CORE["Agent Core (Provider-Agnostic Engine)"]
@@ -79,14 +79,14 @@ flowchart TD
         LLMProvider["LLM Provider (Groq / gpt-oss-20b)"]
     end
 
-    CLI --> EchoOps
-    AppCode --> EchoOps
-    EchoOps --> OpsPrompt
-    EchoOps --> OpsTools
-    OpsTools --> HealthTool
-    OpsTools -.-> FutureTools
+    CLI --> GmailAgent
+    AppCode --> GmailAgent
+    GmailAgent --> GmailPrompt
+    GmailAgent --> GmailTools
+    GmailTools --> HealthTool
+    GmailTools -.-> FutureTools
 
-    EchoOps --> Loop
+    GmailAgent --> Loop
     Loop --> Registry
     Loop --> Executor
     Loop --> LlmClient
@@ -231,9 +231,9 @@ flowchart TD
         EngineLLM["LlmClient"]
     end
 
-    subgraph EchoOpsAgent["Agent 1: Echo Ops (Gateway Specialist)"]
-        P1["Prompt: 'You are an ops engineer diagnosing Echo Gate'"]
-        T1["Tools: gateway_health, traces, analytics, usage, retrieval"]
+    subgraph GmailAssistantAgent["Agent 1: Gmail Assistant (Inbox Triage)"]
+        P1["Prompt: 'You triage an inbox and propose labels'"]
+        T1["Tools: list_emails, get_email, labels, read status"]
     end
 
     subgraph FutureAgent["Agent 2: (Example: Code Reviewer or SQL Agent)"]
@@ -241,10 +241,10 @@ flowchart TD
         T2["Tools: query_db, explain_plan, check_schema"]
     end
 
-    P1 & T1 --> EchoOpsAgentDef["createEchoOpsAgent()"]
+    P1 & T1 --> GmailAssistantAgentDef["createGmailAssistantAgent()"]
     P2 & T2 --> FutureAgentDef["createSqlAgent()"]
 
-    EchoOpsAgentDef --> EngineLoop
+    GmailAssistantAgentDef --> EngineLoop
     FutureAgentDef --> EngineLoop
 ```
 
@@ -262,7 +262,7 @@ Whenever you merge code or review automated pull requests, follow this 3-step ch
 Open your terminal in the repo and run:
 ```bash
 npm run typecheck   # Verifies all types and connections are valid
-npm test            # Runs all 44 hermetic unit tests
+npm test            # Runs all 302 hermetic unit tests
 npm run build       # Confirms TypeScript compiles cleanly to dist/
 ```
 *Rule*: If any of these fail, **do not merge**.
@@ -281,7 +281,7 @@ Track what exists today vs. what is on the roadmap:
 | Component | Status | Where it lives in Code |
 | :--- | :--- | :--- |
 | **M0 Scaffold** (Config, Registry, Executor, Health Tool) | ✅ Ready | [src/core/config.ts](../src/core/config.ts), [src/core/tools/](../src/core/tools/registry.ts) |
-| **M1 Loop & LLM Client** (Chat loop, Echo Ops agent) | ✅ Ready | [src/core/agent-loop.ts](../src/core/agent-loop.ts), [src/agents/echo-ops/](../src/agents/echo-ops/agent.ts) |
+| **M1 Loop & LLM Client** (Chat loop, LLM client) | ✅ Ready | [src/core/agent-loop.ts](../src/core/agent-loop.ts), [src/core/llm-client.ts](../src/core/llm-client.ts) |
 | **M2 Full Read-Only Toolset** (Trace forensics, cache metrics, usage, retrieval) | ✅ Shipped — 9/9 tools | [src/tools/gateway/](../src/tools/gateway/) |
 | **M3 Run Tracing & CLI** (JSONL log recorder, CLI command) | ⬜ Planned | Planned for `src/cli/` and run event sinks |
 | **M4 Evals & CI** (Hermetic prompt replay benchmarks) | ⬜ Planned | Planned for test harness |
@@ -297,7 +297,7 @@ For quick reference, here are the core files in the repository:
 - **LLM Communication**: [src/core/llm-client.ts](../src/core/llm-client.ts) — Speaks OpenAI format to Echo Gate/Groq.
 - **Tool Sandbox**: [src/core/tools/executor.ts](../src/core/tools/executor.ts) — Safely parses, validates, and runs tools.
 - **Tool Catalog**: [src/core/tools/registry.ts](../src/core/tools/registry.ts) — Translates tools to JSON schemas for the model.
-- **Echo Ops Agent**: [src/agents/echo-ops/agent.ts](../src/agents/echo-ops/agent.ts) — The reference operational agent.
+- **Reference Agent**: [src/agents/gmail-assistant/agent.ts](../src/agents/gmail-assistant/agent.ts) — The shipped agent implementation.
 - **Configuration**: [src/core/config.ts](../src/core/config.ts) — Environment variables and limits validation.
 - **Roadmap & Milestones**: [ROADMAP.md](../ROADMAP.md) — Current state and future milestones.
 - **Formal Architecture**: [ARCHITECTURE.md](../ARCHITECTURE.md) — Deep architectural specification and invariants.

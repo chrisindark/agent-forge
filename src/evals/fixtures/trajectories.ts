@@ -1,18 +1,19 @@
 /**
  * Standardized pre-recorded trajectory fixtures — Milestone 4 (M4).
  *
- * Captures multi-turn interaction sequences for both Echo Ops and Gmail Assistant.
+ * Captures multi-turn interaction sequences for the gateway diagnostics catalog
+ * and the Gmail Assistant.
  * Used for hermetic CI replay without live LLM non-determinism.
  */
 import type { TrajectoryFixture } from "../trajectory-types.js";
 
 export const TRAJECTORY_FIXTURES: TrajectoryFixture[] = [
   {
-    id: "echo-ops-health-and-slowest-trace",
-    name: "Echo Ops: Health check and slowest trace investigation",
+    id: "gateway-health-and-slowest-trace",
+    name: "Gateway diagnostics: Health check and slowest trace investigation",
     description:
-      "Verifies that Echo Ops checks gateway health first, searches for high-latency traces, and retrieves the trace by hash.",
-    agent: "echo-ops",
+      "Verifies that the agent checks gateway health first, searches for high-latency traces, and retrieves the trace by hash.",
+    agent: "gateway",
     userPrompt: "Check if the gateway is healthy and look up the slowest trace in the last hour.",
     turns: [
       {
@@ -109,11 +110,11 @@ export const TRAJECTORY_FIXTURES: TrajectoryFixture[] = [
   },
 
   {
-    id: "echo-ops-cache-latency-analytics",
-    name: "Echo Ops: Cache analytics and latency report inspection",
+    id: "gateway-cache-latency-analytics",
+    name: "Gateway diagnostics: Cache analytics and latency report inspection",
     description:
-      "Verifies that Echo Ops queries the cache dashboard and latency percentiles when asked for analytics.",
-    agent: "echo-ops",
+      "Verifies that the agent queries the cache dashboard and latency percentiles when asked for analytics.",
+    agent: "gateway",
     userPrompt: "Analyze gateway cache hit rate and check latency percentiles over the last 24h.",
     turns: [
       {
@@ -272,11 +273,11 @@ export const TRAJECTORY_FIXTURES: TrajectoryFixture[] = [
   },
 
   {
-    id: "echo-ops-self-correction-recovery",
-    name: "Echo Ops: Self-correction on structured tool error",
+    id: "gateway-self-correction-recovery",
+    name: "Gateway diagnostics: Self-correction on structured tool error",
     description:
       "Verifies that an agent receives structured error when a tool call fails validation, and self-corrects gracefully.",
-    agent: "echo-ops",
+    agent: "gateway",
     userPrompt: "Diagnose system status.",
     turns: [
       {

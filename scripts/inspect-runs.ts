@@ -7,7 +7,7 @@
  * Features:
  * - List recent agent runs with status, latency, token usage, and estimated cost.
  * - Drill down into a specific run (`--run=<id>`) with step-by-step LLM and tool breakdown.
- * - Filter by agent name (`--agent=echo-ops`, `--agent=gmail`), failures (`--failed`), or sort by latency (`--slowest`).
+ * - Filter by agent name (`--agent=gmail-assistant`), failures (`--failed`), or sort by latency (`--slowest`).
  * - View aggregate statistics across runs (`--stats`).
  *
  * Usage:
@@ -84,7 +84,7 @@ Usage:
 Options:
   --limit=<n>       Maximum number of runs to display (default: 10)
   --run=<runId>     Inspect detailed timeline and steps for a specific run
-  --agent=<name>    Filter by agent name (e.g. "echo-ops", "gmail")
+  --agent=<name>    Filter by agent name (e.g. "gmail-assistant")
   --failed          Filter to show only failed runs
   --slowest         Sort runs by latency duration descending
   --stats           Display aggregate summary statistics across all runs

@@ -17,7 +17,7 @@ Instead of ingesting large documentation files upfront, load the specific task s
 ## Quick Architecture Map
 - Core runtime: `src/core/` (agent loop, LLM client, config, errors)
 - Tool registry & executor: `src/core/tools/`
-- Agent implementations: `src/agents/` (`echo-ops/`, `gmail-assistant/`)
+- Agent implementations: `src/agents/` (`gmail-assistant/`)
 - Tool implementations: `src/tools/` (`gateway/`, `gmail/`)
 - Public export surface: `src/index.ts` (re-exports all public symbols)
 - Hermetic test suites: `tests/*.test.ts`

@@ -18,7 +18,7 @@
  *
  * Options:
  *   --filter=<text>     Filter fixtures by ID or name substring
- *   --agent=<name>      Filter fixtures by agent (echo-ops, gmail-assistant)
+ *   --agent=<name>      Filter fixtures by agent (gateway, gmail-assistant)
  *   --verbose           Print detailed events for each fixture
  *   --help, -h          Show this help message
  */
@@ -65,7 +65,7 @@ Usage:
 
 Options:
   --filter=<text>    Filter fixtures by ID or name
-  --agent=<agent>    Filter fixtures by agent ("echo-ops" or "gmail-assistant")
+  --agent=<agent>    Filter fixtures by agent ("gateway" or "gmail-assistant")
   --verbose          Print individual trace events and steps
   --help, -h         Show this help message
 

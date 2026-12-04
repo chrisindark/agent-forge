@@ -5,7 +5,7 @@ This document catalogs intentional architectural boundaries, deferred capabiliti
 ## 1. Intentional Architectural Boundaries
 
 ### Provider- and Gateway-Agnostic Core
-`src/core/` is strictly provider- and gateway-agnostic. No gateway-specific parameters (`cache_info`, `service_name`, exact hashes, or tenant headers) exist inside `src/core/types.ts` or core loop modules. Gateway specifics enter exclusively via `extraBody` and client options at the agent wiring layer (`src/agents/echo-ops/agent.ts`).
+`src/core/` is strictly provider- and gateway-agnostic. No gateway-specific parameters (`cache_info`, `service_name`, exact hashes, or tenant headers) exist inside `src/core/types.ts` or core loop modules. Gateway specifics enter exclusively via `extraBody` and client options at the agent wiring layer (`src/agents/gmail-assistant/agent.ts`).
 
 ### Never-Throwing Tool Executor (ADR 0003)
 `ToolExecutor.run` never throws exceptions to the caller. All failures (malformed inputs, schema mismatches, execution timeouts, abort signals, or tool runtime errors) are captured and returned as structured `ToolOutcome` objects.
@@ -17,7 +17,7 @@ The project runs under `"type": "module"` with NodeNext resolution. Every relati
 Tests in `tests/` are hermetic and perform zero live network I/O. All egress is mocked via `fetchImpl` or the `LlmLike` test interface. Live gateway verification belongs strictly to `npm run smoke`.
 
 ### Read-Only by Default, Mutations Behind a Gate
-Echo Ops is strictly read-only. Write-capable tools exist only in the Gmail assistant (`create_label`, `apply_label`, `mark_email_read`, `mark_email_unread`); each declares `mutating: true` and `ToolExecutor`/`runAgent` route it through a `ToolApprovalHandler` plus a per-run mutation budget. Approval handlers fail open when none is configured, so integrators must supply one before enabling mutating tools in an unattended process.
+The gateway diagnostics catalog is strictly read-only. Write-capable tools exist only in the Gmail assistant (`create_label`, `apply_label`, `mark_email_read`, `mark_email_unread`); each declares `mutating: true` and `ToolExecutor`/`runAgent` route it through a `ToolApprovalHandler` plus a per-run mutation budget. Approval handlers fail open when none is configured, so integrators must supply one before enabling mutating tools in an unattended process.
 
 ### Prompt-Injection Defense Is Structural, Not Model-Level
 `tests/injection.test.ts` replays a fixed adversarial corpus through the real loop, executor, prompt builders, and approval gate, asserting that untrusted text never reaches a system message, never adds transcript messages or tool calls, cannot smuggle gate fields through tool arguments, and cannot bypass the approval gate or mutation budget. It does not measure how a *live* model reacts to injected text: a model that obeys an injection can still emit a wrong classification or a harmful proposed action. The read path is read-only and the write path is approval-gated for exactly that reason.
@@ -34,7 +34,6 @@ Every run's `AgentEvent` stream is persisted to the tenant DB (`run_events`) via
   `dist/index.js`). Operators (`studio`, `daemon`, `auth:gmail`,
   `cleanup:inbox`, …) live in `scripts/` and run through `tsx` from a checkout;
   publishing them as `bin` entries would require a compiled `scripts/` build.
-- **Gateway v2 Mutating Tools:** `create_api_key`, `revoke_api_key`, `queue_evaluation`, and `calculate_costs` are unshipped; they must adopt the existing approval gate and mutation budget. The gated integration design, the gateway contract that must be settled first, and the per-tool acceptance criteria live in [`m5-mutating-tools.md`](./m5-mutating-tools.md).
 - **NestJS Server Surface (ADR 0004):** The harness core remains plain TypeScript; NestJS is deferred for a potential future server-side control plane.
 
 ---

@@ -1,11 +1,11 @@
 ---
 name: add-agent
-description: Standard operating procedure for defining, wiring, and testing new autonomous agents in Agent Forge following the Echo Ops factory pattern.
+description: Standard operating procedure for defining, wiring, and testing new autonomous agents in Agent Forge following the canonical agent factory pattern.
 ---
 
 # Authoring Agents in Agent Forge
 
-Adding a new agent in Agent Forge involves defining the system prompt, assembling its tool catalog, and exposing a factory function following the canonical `EchoOpsAgent` pattern.
+Adding a new agent in Agent Forge involves defining the system prompt, assembling its tool catalog, and exposing a factory function following the canonical `GmailAssistantAgent` pattern.
 
 ## 1. Directory Structure
 

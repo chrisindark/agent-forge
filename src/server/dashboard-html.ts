@@ -1466,7 +1466,7 @@ export function renderStudioHtml(): string {
 
         container.innerHTML = 
           '<div class="grid grid-cols-2 md:grid-cols-4 gap-3 bg-slate-950 p-3.5 rounded-xl border border-slate-800">' +
-            '<div><div class="text-[10px] text-slate-500 uppercase">Agent</div><div class="font-semibold text-white mt-0.5">' + esc(r.agent || 'echo-ops') + '</div></div>' +
+            '<div><div class="text-[10px] text-slate-500 uppercase">Agent</div><div class="font-semibold text-white mt-0.5">' + esc(r.agent || 'unknown') + '</div></div>' +
             '<div><div class="text-[10px] text-slate-500 uppercase">Status</div><div class="font-semibold mt-0.5 ' + (r.ok ? 'text-emerald-400' : 'text-rose-400') + '">' + (r.ok ? 'SUCCESS' : 'FAILED') + '</div></div>' +
             '<div><div class="text-[10px] text-slate-500 uppercase">Duration</div><div class="font-mono text-white mt-0.5">' + esc(durationSec) + '</div></div>' +
             '<div><div class="text-[10px] text-slate-500 uppercase">Total Tokens</div><div class="font-mono text-emerald-400 mt-0.5">' + (r.usage?.total_tokens || 0).toLocaleString() + '</div></div>' +

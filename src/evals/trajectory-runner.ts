@@ -12,7 +12,7 @@ import { ToolRegistry } from "../core/tools/registry.js";
 import { ToolExecutor } from "../core/tools/executor.js";
 import type { AgentResult, RunEvent } from "../core/types.js";
 import { GatewayClient } from "../core/gateway/gateway-client.js";
-import { createEchoOpsTools } from "../agents/echo-ops/tools.js";
+import { createGatewayDiagnosticTools } from "../tools/gateway/index.js";
 import { GmailClient } from "../tools/gmail/gmail-client.js";
 import { createGmailAssistantTools } from "../agents/gmail-assistant/tools.js";
 import type {
@@ -183,13 +183,13 @@ export function assertTrajectory(
 /**
  * Creates default hermetic registry and executor for a given agent type.
  */
-export function createHermeticTestEnvironment(agentType: "echo-ops" | "gmail-assistant"): {
+export function createHermeticTestEnvironment(agentType: "gateway" | "gmail-assistant"): {
   registry: ToolRegistry;
   executor: ToolExecutor;
 } {
   const registry = new ToolRegistry();
 
-  if (agentType === "echo-ops") {
+  if (agentType === "gateway") {
     const mockGatewayClient = new GatewayClient({
       baseUrl: "http://localhost:8000",
       apiKey: "test-gateway-key",
@@ -262,7 +262,7 @@ export function createHermeticTestEnvironment(agentType: "echo-ops" | "gmail-ass
       }) as unknown as typeof fetch,
     });
 
-    for (const tool of createEchoOpsTools(mockGatewayClient)) {
+    for (const tool of createGatewayDiagnosticTools(mockGatewayClient)) {
       registry.register(tool);
     }
   } else {

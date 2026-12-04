@@ -23,7 +23,7 @@ Endpoints the harness consumes (SPEC §3.1 / §9):
 | `rerank_check` | `POST /api/v1/verifier/predict/rerank` | verifier ranking/scores for a query against candidates (`query`, `candidates`) |
 | `get_trace` / `get_trace_by_hash` | `.../gateway-requests/{id}` / `/by-hash/{hash}` | one trace: latency breakdown, routing decision, where time went |
 
-Echo Ops capabilities built **on** those tools (v1, read-only): trace
+Capabilities built **on** those tools (read-only): trace
 forensics ("why was this request slow?"), cache performance, cost & usage
 (spend by model/tenant over a window), cache-quality audit
 (`evaluation_status=FAILED`, `is_false_positive`), retrieval diagnostics
@@ -52,13 +52,32 @@ token usage, `cache_info`, and estimated USD cost, and indexes runs for
 
 ```ts
 import { appendFileSync } from "node:fs";
-import { createEchoOpsAgent, loadConfig } from "../src/index.js";
+import {
+  GatewayClient,
+  ToolExecutor,
+  ToolRegistry,
+  createGatewayDiagnosticTools,
+  loadConfig,
+} from "../src/index.js";
 
-const events: unknown[] = [];
-const result = await createEchoOpsAgent({ config: loadConfig() })
-  .run("health check?", { onEvent: (e) => events.push(e) });
+const config = loadConfig();
+const client = new GatewayClient({
+  baseUrl: config.GATEWAY_URL,
+  apiKey: config.GATEWAY_API_KEY,
+});
+const registry = new ToolRegistry();
+for (const tool of createGatewayDiagnosticTools(client)) registry.register(tool);
+
+const outcome = await new ToolExecutor(registry, config.TOOL_TIMEOUT_MS).run(
+  {
+    id: "call-1",
+    type: "function",
+    function: { name: "latency_report", arguments: '{"time_range":"24h"}' },
+  },
+  { runId: "run-1" },
+);
 appendFileSync("runs.jsonl",
-  JSON.stringify({ result, events, finishedAt: new Date().toISOString() }) + "\n");
+  JSON.stringify({ outcome, finishedAt: new Date().toISOString() }) + "\n");
 ```
 
 ### Correlating a run with a gateway trace

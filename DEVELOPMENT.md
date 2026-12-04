@@ -30,7 +30,6 @@ npm test                  # hermetic; works with no gateway at all
 | `npm run format:check` | Prettier `--check`, used by CI | no |
 | `npm run check` | the aggregate gate: `typecheck && test && build && docs:check` | no |
 | `npm run smoke` | `tsx src/smoke.ts` — live single-turn probe hitting a real gateway | **yes** |
-| `npm run contract:gateway` | prints the gateway's API-key/evaluation/cost OpenAPI routes for the M5 contract table | **yes** |
 | `npm run eval` | classification evaluation over the fixture dataset | no |
 | `npm run eval:trajectories` | deterministic trajectory assertions over recorded fixtures | no |
 | `npm run studio` | embedded Studio control plane on `http://localhost:3000` | no (live runs do) |
@@ -138,21 +137,10 @@ Expect cycles at exact minute boundaries, `Received SIGTERM`, `Daemon stopped
 cleanly`, no `data/tenants/{tenant}/daemon.lock` afterwards, and exit `124`
 from `timeout` (it sent the signal).
 
-### M5 gateway contract capture
-
-```bash
-npm run contract:gateway
-```
-
-Prints the API-key/evaluation/cost paths, request-body and response schema
-names, and matching component schemas from `$GATEWAY_URL/openapi.json`. Record
-them in [`docs/m5-mutating-tools.md`](./docs/m5-mutating-tools.md) §3 before
-writing a mutating tool.
-
 ## Testing approach
 
 - **Hermetic by construction.** No test performs network I/O. Egress is always
-  injected: `fetchImpl?` on `GatewayClient`/`LlmClient`/`createEchoOpsAgent`,
+  injected: `fetchImpl?` on `GatewayClient`/`LlmClient`/agent factories,
   and `LlmLike` fakes the model for the loop.
 - `vitest.config.ts` pins `include: ["tests/**/*.test.ts"]`, `globals: false`
   (import `describe`/`it`/`expect` from `"vitest"` explicitly),
@@ -187,7 +175,7 @@ dist/                emitted ESM + .d.ts + .map files (mirrors src/ layout)
 | Error mapping / Retry-After | `src/core/errors.ts` |
 | Tool registration → OpenAI schema | `src/core/tools/registry.ts` |
 | Arg validation, timeout, structured outcomes | `src/core/tools/executor.ts` |
-| Echo Ops prompt + wiring | `src/agents/echo-ops/` |
+| Gateway diagnostics catalog | `src/tools/gateway/index.ts` |
 | Run records, events, correlation, cost | `src/core/tracing/` |
 | Approval gate + mutation budget | `src/core/tools/executor.ts`, `src/core/agent-loop.ts` |
 | Gmail client, tools, account store | `src/tools/gmail/` |

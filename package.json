@@ -34,7 +34,6 @@
     "test:coverage": "vitest run --coverage",
     "coverage:check": "node scripts/check-coverage.mjs --summary",
     "smoke": "tsx src/smoke.ts",
-    "contract:gateway": "node scripts/gateway-contract.mjs",
     "docs:check": "node scripts/check-doc-capabilities.mjs",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",

@@ -11,13 +11,13 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 
 ### Added
 
-- **M2** — the full nine-tool read-only Echo Ops diagnostics catalog:
+- **M2** — the full nine-tool read-only gateway diagnostics catalog:
   `list_traces`, `get_trace`, `get_trace_by_hash` (`src/tools/gateway/traces.ts`);
   `cache_dashboard`, `latency_report`, `list_usage`
   (`src/tools/gateway/analytics.ts`); `recall_diagnostics`, `rerank_check`
   (`src/tools/gateway/retrieval.ts`); and `gateway_health`. The two retrieval
   tools are POST + read-only, so `GatewayClient` gained a `post()` helper.
-  Bindings live in `src/agents/echo-ops/tools.ts`.
+  Bindings live in `src/tools/gateway/index.ts` (`createGatewayDiagnosticTools`).
 - **M3** — `RunTracer` JSONL run records with per-step latency, token usage,
   `cache_info`, and cost estimates (`src/core/tracing/`); `AgentEvent` stream
   with sanitized payloads; run↔trace correlation; `npm run inspect:runs`.
@@ -35,8 +35,7 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   rate-limit backoff, and a prompt-injection red-team suite
   (`tests/injection.test.ts` + `tests/fixtures/injection-payloads.ts`) covering
   system-prompt construction, tool messages, argument smuggling, and
-  injection-driven mutation attempts. The gateway v2 mutating tools remain
-  unshipped.
+  injection-driven mutation attempts.
 - **M6** — embedded Studio server and dashboard (`npm run studio`): triage
   runs, approval console, scheduler start/stop, event stream, run/trace
   inspection, and orphan detection/reaping. Optional shared-token
@@ -128,17 +127,21 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
   repo. `tests/package-metadata.test.ts` guards those invariants, including that
   any future `bin` entry resolves into `dist/` rather than TypeScript sources.
 
-- **Gateway contract capture** — `npm run contract:gateway`
-  (`scripts/gateway-contract.mjs`) reads `$GATEWAY_URL/openapi.json` and prints the
-  API-key/evaluation/cost paths, body/response schema names, and matching
-  component schemas, so the M5 contract table can be filled from the gateway
-  itself instead of guessed. Hermetic CLI tests cover the filtering and the
-  fail-closed exit codes.
 - **Repeatable live daemon smoke** — `scripts/stub-gateway.mjs` serves a
   loopback-only, OpenAI-compatible stub that returns one fixed classification per
   thread, and `DEVELOPMENT.md` now has recipes for a real-gateway cycle, a
-  stub-model cycle against the real inbox, cron firing with graceful `SIGTERM`,
-  and the contract capture.
+  stub-model cycle against the real inbox, and cron firing with graceful
+  `SIGTERM`.
+
+### Removed
+
+- **Echo Ops agent** — `createEchoOpsAgent`, `ECHO_OPS_SYSTEM_PROMPT`, and
+  `src/agents/echo-ops/` are gone, along with the design-only M5 gateway
+  mutating-tool contract (`docs/m5-mutating-tools.md`), the
+  `npm run contract:gateway` capture script and its tests, and the Echo Ops
+  round trip in the live smoke test. The nine read-only gateway tools remain as
+  an agent-agnostic catalog (`createGatewayDiagnosticTools`), and the trajectory
+  fixtures now target that `gateway` catalog.
 
 ### Fixed
 
@@ -149,7 +152,7 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 
 ### Changed
 
-- Hermetic suite grew from 44 tests in 7 files to **307 tests in 23 files**.
+- Hermetic suite grew from 44 tests in 7 files to **302 tests in 22 files**.
 - `npm run check` is now the documented aggregate gate
   (`typecheck && test && build && docs:check`).
 

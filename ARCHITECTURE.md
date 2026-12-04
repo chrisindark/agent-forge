@@ -9,7 +9,7 @@ original `SPEC.md` and `PLANS.md` (2026-10-20; see
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│  AgentRunner (planned entry point; today createEchoOpsAgent) │
+│  AgentRunner (planned entry point; today the agent factories) │
 ├──────────────┬──────────────────────────┬────────────────────┤
 │ Agent        │ AgentRuntime             │ AgentHarness       │
 │ (Create)     │ (Execute)                │ (Control)          │
@@ -24,7 +24,7 @@ original `SPEC.md` and `PLANS.md` (2026-10-20; see
 
 Mapping to code:
 
-- *Create* → agent definitions (`src/agents/echo-ops/`) + `ToolRegistry`
+- *Create* → agent definitions (`src/agents/gmail-assistant/`) + `ToolRegistry`
 - *Execute* → `agent-loop.ts` + `llm-client.ts`
 - *Control* → budgets/stop conditions, approval gates, and mutation budgets in
   `agent-loop.ts`/`ToolExecutor`; event emission via `AgentEvent`; run records
@@ -47,11 +47,12 @@ src/
       executor.ts           ToolExecutor — validate args (zod), timeout, structured outcomes
     gateway/
       gateway-client.ts     GatewayClient — typed HTTP transport (auth header, timeouts, health)
-  agents/echo-ops/
-    prompt.ts               ECHO_OPS_SYSTEM_PROMPT (read-only rules, untrusted-output rules)
-    tools.ts                createEchoOpsTools() — binds Echo Ops tools to a GatewayClient
-    agent.ts                createEchoOpsAgent() — wiring: config → clients → registry → runAgent
+  agents/gmail-assistant/
+    prompt.ts               GMAIL_ASSISTANT_SYSTEM_PROMPT (triage rules, untrusted-inbox rules)
+    tools.ts                createGmailAssistantTools() — binds the Gmail tool catalog
+    agent.ts                createGmailAssistantAgent() — config → clients → registry → runAgent
   tools/gateway/
+    index.ts                createGatewayDiagnosticTools() — the nine read-only tools
     health.ts               gateway_health tool
     traces.ts               list_traces / get_trace / get_trace_by_hash
     analytics.ts            cache_dashboard / latency_report / list_usage
@@ -62,7 +63,7 @@ Dependency direction (enforced by convention and the layer comment in
 `types.ts`): `core/` must never import from `agents/` or `tools/gateway/`, and
 core types must never gain gateway-shaped fields. Gateway-specific inputs
 (`service_name`, `session_id`) enter as `extraBody`/options in the wiring layer
-(`agents/echo-ops/agent.ts`), keeping the runtime target-agnostic.
+(`agents/gmail-assistant/agent.ts`), keeping the runtime target-agnostic.
 
 ## Locked decisions
 
@@ -110,24 +111,29 @@ consequence:
 | **Default quota 10 RPM / 20 000 TPM** | A quota rule must be provisioned before multi-step runs ([docs/rate-limiting.md](./docs/rate-limiting.md)) |
 | **RLS scopes trace reads to the caller's tenant** | Cross-tenant ops need the gateway's trusted-header mechanism (open question) |
 
-## First agent: Echo Ops
+## Agents
 
-Echo Ops answers operational questions about the gateway — *by calling the
-gateway's own HTTP API*: "Why was this request slow?", "What's my cache hit
-rate this week?", "Which model costs the most?", "Are there false-positive
-cache hits?".
+### Gmail Assistant (the shipped agent)
 
-- **v1 (read-only, lives in the read-only system prompt):** health triage,
-  trace forensics, cache performance, cost & usage, cache-quality audit,
-  retrieval diagnostics. The toolset that implements this is partially shipped
-  (see the [M2 catalog](./ROADMAP.md#m2-tool-catalog-originally-spec-9)).
-- **v2 (mutating, gated):** `create_api_key`, `revoke_api_key`,
-  `queue_evaluation`, `calculate_costs` — not implemented. The gate they must
-  adopt is already live: the Gmail assistant's mutating tools declare
-  `mutating: true` and run behind `ToolApprovalHandler` plus a per-run mutation
-  budget in `ToolExecutor`/`runAgent`.
+`createGmailAssistantAgent` (`src/agents/gmail-assistant/`) is the reference
+agent: inbox triage with a deterministic safety policy, label management,
+rollback, tenant-isolated SQLite tracking, and a continuous daemon. Its
+mutating tools (`create_label`, `apply_label`, `mark_email_read`,
+`mark_email_unread`) declare `mutating: true` and run behind
+`ToolApprovalHandler` plus a per-run mutation budget in
+`ToolExecutor`/`runAgent`.
 
-**Why this was the right first agent** (originally SPEC §3.3): zero external
+### Gateway diagnostics (tools without a persona)
+
+The nine read-only gateway tools — health triage, trace forensics, cache
+performance, cost & usage, retrieval diagnostics — ship as
+`createGatewayDiagnosticTools` (`src/tools/gateway/index.ts`). They answer
+"why was this request slow?", "what's my cache hit rate this week?", "are
+there false-positive cache hits?" — *by calling the gateway's own HTTP API*.
+Bind them to a registry and drive them with `runAgent` from an agent
+definition you write: a prompt + this tool list is all an agent needs.
+
+**Why a read-only toolset first** (originally SPEC §3.3): zero external
 integrations (its tools are contract-tested HTTP), it exercises the harness's
 hard parts (native tool calling, multi-step loops, arg parsing, error
 handling), answers are numeric and checkable (evaluable), it is read-only and
@@ -218,7 +224,7 @@ sections now lives:
 | --- | --- |
 | §1 Purpose & principles | [README](./README.md) (principles) |
 | §2 Echo Gate capabilities & constraints | This file — *First target: Echo Gate* + topical docs |
-| §3 Echo Ops (first agent) | This file — *First agent: Echo Ops* |
+| §3 Agent design rationale | This file — *Agents* |
 | §4 Locked decisions | This file — *Locked decisions* |
 | §5 Architecture | This file (layer model, module map) |
 | §6 LLM client contract | [API_REFERENCE](./API_REFERENCE.md) (LLM client) |
