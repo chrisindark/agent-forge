@@ -46,7 +46,7 @@
       "id": "gateway-client",
       "readmeCapability": "Gateway client transport:",
       "doc": "README.md",
-      "claim": "HTTP transport adapter for Echo Gate with API key injection, `Retry-After` extraction for callers, and a typed error taxonomy.",
+      "claim": "HTTP transport adapter for the configured gateway with API key injection, `Retry-After` extraction for callers, and a typed error taxonomy. Currently wired to Echo Gate.",
       "source": "src/core/gateway/gateway-client.ts",
       "export": "GatewayClient",
       "test": "tests/health.test.ts",

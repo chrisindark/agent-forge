@@ -88,9 +88,12 @@ Every stop emits `RunEvent.run_finished` with `ok`/`steps`/`usage`/`error`.
 
 ## Where gateway specifics live
 
-The core (`core/`) speaks only OpenAI-compatible shapes. Echo Gate-specific
-inputs — `service_name` (= provider), `session_id` (cache scope), model
-allowlist, `cache_info` introspection — are injected at wiring time
+The core (`core/`) speaks only OpenAI-compatible shapes. The configured
+gateway's specifics — `service_name` (= provider), `session_id` (cache scope),
+model allowlist, `cache_info` introspection — are injected at wiring time
 (`agents/gmail-assistant/agent.ts`) or captured opaquely (`cacheInfo?: unknown`).
 Consequences of that design, and the gateway's cache behavior itself:
 [caching.md](./caching.md).
+
+For the current reference gateway (Echo Gate), see
+[ARCHITECTURE.md](../ARCHITECTURE.md) and topical docs.

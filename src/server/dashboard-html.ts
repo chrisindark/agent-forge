@@ -90,7 +90,7 @@ export function renderStudioHtml(): string {
       </div>
       <div id="status-gateway" class="flex items-center space-x-1.5 bg-slate-800/80 border border-slate-700/60 px-2.5 py-1 rounded-md text-slate-300">
         <span id="gateway-dot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
-        <span class="font-mono text-slate-400">Echo Gate:</span>
+        <span class="font-mono text-slate-400">Gateway:</span>
         <span id="gateway-status" class="font-semibold text-slate-200">Checking...</span>
       </div>
     </div>

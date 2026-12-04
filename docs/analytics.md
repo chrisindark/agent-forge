@@ -2,10 +2,13 @@
 
 Two different data sources, two different jobs:
 
-1. **Gateway analytics** — Echo Gate's own aggregate views, consumed through the
-   shipped diagnostics tools (`cache_dashboard`, `latency_report`,
-   `list_usage`, `list_traces`, `get_trace`, `get_trace_by_hash`,
-   `recall_diagnostics`, `rerank_check`).
+1. **Gateway analytics** — the configured gateway's own aggregate views,
+   consumed through the shipped diagnostics tools (`cache_dashboard`,
+   `latency_report`, `list_usage`, `list_traces`, `get_trace`,
+   `get_trace_by_hash`, `recall_diagnostics`, `rerank_check`).
+
+   For the current reference gateway (Echo Gate), these are Echo Gate's own
+   aggregate views.
 2. **Run records** — what *this* harness records about its own runs, written as
    JSONL by `RunTracer` (`src/core/tracing/run-tracer.ts`).
 

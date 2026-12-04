@@ -18,7 +18,7 @@ original `SPEC.md` and `PLANS.md` (2026-10-20; see
 │ prompt, tool │ LLM requests, tool exec, │ tracing, retries,  │
 │ decls, perms │ ctx assembly, stops      │ evals, reproduc.   │
 ├──────────────┴──────────────────────────┴────────────────────┤
-│              Gateway adapter (Echo Gate specifics)           │
+│              Gateway adapter (configured gateway specifics)    │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -80,11 +80,14 @@ Constants the rest of this document assumes (originally SPEC §4):
 
 ## First target: Echo Gate
 
-The reference gateway is an OpenAI-compatible LLM gateway with multi-provider
-routing, Redis + Qdrant caching, Postgres tracing/usage (RLS per tenant),
-Celery background jobs, and a usage/quota layer.
+The current reference gateway is an OpenAI-compatible LLM gateway with
+multi-provider routing, Redis + Qdrant caching, Postgres tracing/usage (RLS per
+tenant), Celery background jobs, and a usage/quota layer. The harness targets
+**a configured gateway**, and the adapter layer below isolates whatever gateway
+is in use; Echo Gate is the current first target.
 
-**Capabilities the harness relies on** (originally SPEC §2.1):
+**Capabilities the harness relies on from the current reference gateway**
+(originally SPEC §2.1):
 
 - `POST /api/v1/chat/completions` with native function calling: `tools`,
   `tool_calls`, `tool_choice` (`auto`/`required`/`none`/specific function),
@@ -147,7 +150,7 @@ tooling far too broad for the first milestone.
 
 ```
 runAgent()
-  → LlmClient.chat()  ──HTTP──▶ Echo Gate ──▶ provider (e.g. Groq)
+  → LlmClient.chat()  ──HTTP──▶ configured gateway ──▶ provider (e.g. Groq)
   ◀── ChatResponse { message, tool_calls?, usage, model, cacheInfo, xCache, requestId }
   → ToolExecutor.run(toolCall, { runId, signal })
   ◀── ToolOutcome { ok, result | error, durationMs }     (never throws — ADR 0003)
@@ -188,8 +191,8 @@ section of the [CHANGELOG 0.1.0](./CHANGELOG.md) entry and
 (400/422), `quota` (429), `unavailable` (503), `transient` (5xx/timeout),
 `network` (connection failure, status 0), `unknown`. `err.fatal` is true for
 `auth`/`budget`/`validation` → fail fast, no retry. `quota` honors
-`Retry-After`; the harness backs off conservatively because Echo Gate already
-retries and falls back internally. Full behavior table:
+`Retry-After`; the harness backs off conservatively because the current reference
+gateway already retries and falls back internally. Full behavior table:
 [docs/troubleshooting.md](./docs/troubleshooting.md).
 
 Tool-level errors are orthogonal: `ToolExecutor` returns codes
@@ -223,7 +226,7 @@ sections now lives:
 | SPEC § | Now lives in |
 | --- | --- |
 | §1 Purpose & principles | [README](./README.md) (principles) |
-| §2 Echo Gate capabilities & constraints | This file — *First target: Echo Gate* + topical docs |
+| §2 Current gateway capabilities & constraints | This file — *First target: Echo Gate* + topical docs |
 | §3 Agent design rationale | This file — *Agents* |
 | §4 Locked decisions | This file — *Locked decisions* |
 | §5 Architecture | This file (layer model, module map) |

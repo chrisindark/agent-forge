@@ -1,10 +1,13 @@
 /**
- * OpenAI-compatible chat client for Echo Gate (SPEC §6).
+ * OpenAI-compatible chat client for the configured gateway (SPEC §6).
  *
- * Provider-agnostic shape; Echo Gate-specific body fields (`service_name`,
+ * Provider-agnostic shape; gateway-specific body fields (`service_name`,
  * `session_id`) are passed in as `extraBody`/options by the wiring layer.
  * Never streams — the gateway accepts `stream` but always returns one JSON
  * object (SPEC §2.2).
+ *
+ * Initially built against Echo Gate as the first target; `extraBody` is the
+ * escape hatch that keeps the core target-agnostic.
  */
 import { randomUUID } from "node:crypto";
 import { GatewayClient } from "./gateway/gateway-client.js";

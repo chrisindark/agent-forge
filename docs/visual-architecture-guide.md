@@ -25,12 +25,12 @@ If you strip away the framework jargon, Agent Forge operates like a **General Co
  ┌──────────────────────────────────┐ ┌──────────────────────────┐
  │    THE BRAIN (LLM / Groq API)    │ │   THE TOOLKIT (Executor) │
  │  • Thinks & decides what to do   │ │  • Safe tools that never │
- │  • "I need to check the gateway" │ │    crash the whole site  │
+ │  • "I need to check the configured gateway" │ │    crash the whole site  │
  └──────────────────────────────────┘ └─────────────┬────────────┘
                                                     │
                                                     ▼
                                       ┌──────────────────────────┐
-                                      │  TARGET (Echo Gate API)  │
+                                      │  TARGET (configured gateway API)  │
                                       │  • Health check, traces  │
                                       └──────────────────────────┘
 ```
@@ -75,7 +75,7 @@ flowchart TD
     end
 
     subgraph EXTERNAL["External Infrastructure"]
-        EchoGate["Echo Gate LLM Gateway (Port 8000)"]
+        ConfiguredGateway["Configured Gateway (e.g. Echo Gate, Port 8000)"]
         LLMProvider["LLM Provider (Groq / gpt-oss-20b)"]
     end
 
@@ -94,8 +94,8 @@ flowchart TD
     Executor --> HealthTool
     HealthTool --> GateClient
     LlmClient --> GateClient
-    GateClient --> EchoGate
-    EchoGate --> LLMProvider
+    GateClient --> ConfiguredGateway
+    ConfiguredGateway --> LLMProvider
 ```
 
 ---
@@ -112,9 +112,9 @@ sequenceDiagram
     participant LLM as LlmClient (Groq)
     participant Exec as ToolExecutor
     participant Tool as Tool (e.g. gateway_health)
-    participant Gateway as Echo Gate API
+    participant Gateway as Configured Gateway API
 
-    User->>Loop: run("Is the gateway healthy?")
+    User->>Loop: run("Is the configured gateway healthy?")
     Loop->>Loop: Initialize transcript [SystemPrompt, UserMessage]
 
     rect rgb(240, 248, 255)
@@ -140,10 +140,10 @@ sequenceDiagram
     rect rgb(240, 248, 255)
         note over Loop,LLM: Step 3: Synthesis
         Loop->>LLM: chat(messages + tool_result)
-        LLM-->>Loop: Response: "Yes, the gateway is healthy and ready." (No tool calls)
+        LLM-->>Loop: Response: "Yes, the configured gateway is healthy and ready." (No tool calls)
     end
 
-    Loop-->>User: AgentResult: {ok: true, content: "Yes, the gateway is healthy..."}
+    Loop-->>User: AgentResult: {ok: true, content: "Yes, the configured gateway is healthy..."}
 ```
 
 ---
@@ -294,7 +294,7 @@ Track what exists today vs. what is on the roadmap:
 For quick reference, here are the core files in the repository:
 
 - **Loop Control**: [src/core/agent-loop.ts](../src/core/agent-loop.ts) — The brain-tool coordination loop.
-- **LLM Communication**: [src/core/llm-client.ts](../src/core/llm-client.ts) — Speaks OpenAI format to Echo Gate/Groq.
+- **LLM Communication**: [src/core/llm-client.ts](../src/core/llm-client.ts) — Speaks OpenAI format to the configured gateway/Groq.
 - **Tool Sandbox**: [src/core/tools/executor.ts](../src/core/tools/executor.ts) — Safely parses, validates, and runs tools.
 - **Tool Catalog**: [src/core/tools/registry.ts](../src/core/tools/registry.ts) — Translates tools to JSON schemas for the model.
 - **Reference Agent**: [src/agents/gmail-assistant/agent.ts](../src/agents/gmail-assistant/agent.ts) — The shipped agent implementation.

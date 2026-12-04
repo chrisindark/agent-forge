@@ -11,6 +11,9 @@ End-to-end path from clone to a working agent run. For variable semantics see
   agent's LLM calls). Everything else — typecheck, build, the whole test suite
   — is hermetic and needs no gateway.
 
+  Echo Gate is the current reference gateway; the harness targets a configured
+  gateway, with its specifics isolated in an adapter layer.
+
 ## 2. Install
 
 ```bash
@@ -59,6 +62,9 @@ Steps actually performed for M1 (record of what worked):
    ⚠️ Quota semantics are `min()` across **all matching rules** — verify which
    rules exist for your tenant before assuming a raised limit applies
    (see [rate-limiting.md](./rate-limiting.md)).
+
+Echo Gate is the current reference gateway; these provisioning steps are
+specific to it. A different gateway would have its own provisioning path.
 
 ## 6. Smoke-test against the gateway
 
@@ -116,7 +122,7 @@ Or drive the composed pieces directly with an `LlmClient` + custom
   `src/tools/gateway/health.ts` as the template.
 - Understand run/steps/budgets/stop conditions:
   [concepts.md](./concepts.md).
-- What the harness depends on from Echo Gate, and where its constraints shape
-  behavior (no streaming, tool-turns uncached, effective model read-back):
-  [caching.md](./caching.md) and
+- What the current reference gateway (Echo Gate) provides, and where its
+  constraints shape behavior (no streaming, tool-turns uncached, effective model
+  read-back): [caching.md](./caching.md) and
   [token-accounting.md](./token-accounting.md).

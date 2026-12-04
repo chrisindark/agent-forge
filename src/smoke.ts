@@ -1,7 +1,7 @@
 /**
  * M0 smoke test:
  *   1. `gateway_health` through the real registry + executor
- *   2. a single-turn chat completion against the gateway
+ *   2. a single-turn chat completion against the configured gateway
  *
  *   npm run smoke
  *
@@ -104,7 +104,7 @@ main().catch((err: unknown) => {
     console.error(`  ${err.message}`);
     if (err.status === 0) {
       console.error(
-        `  → Is Echo Gate running at ${process.env.GATEWAY_URL ?? "http://localhost:8000"}?`,
+        `  → Is the configured gateway running at ${process.env.GATEWAY_URL ?? "http://localhost:8000"}?`,
       );
     }
     if (err.detail) console.error(`  detail: ${String(err.detail).slice(0, 500)}`);
