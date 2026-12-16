@@ -6,7 +6,7 @@ This directory is the comprehensive documentation suite for Agent Forge. The roo
 
 | Document | Purpose |
 | :--- | :--- |
-| **[Project Priorities (`PRIORITIES.md`)](../PRIORITIES.md)** | Active, ordered backlog and P0/P1/P2 priorities for ongoing development. |
+| **[Product Roadmap (`ROADMAP.md`)](../ROADMAP.md)** | Single source of truth: shipped milestones, active priorities, and Android/iOS/public-release phases. |
 | **[Limitations & Known Boundaries](./limitations.md)** | Anti-hallucination reference: intentional architectural boundaries, deferred capabilities, and known gaps. |
 | **[Visual Architecture Guide](./visual-architecture-guide.md)** | Visual diagrams, flowcharts, and component interactions across the agent harness. |
 | **[Getting Started](./getting-started.md)** | Step-by-step setup guide: environment configuration, dependency installation, and first agent execution. |
@@ -22,7 +22,7 @@ This directory is the comprehensive documentation suite for Agent Forge. The roo
 | **[API_REFERENCE.md](./API_REFERENCE.md)** | Complete public API reference for symbols exported from `src/index.ts`. |
 | **[CONFIGURATION.md](./CONFIGURATION.md)** | Environment variables, defaults, schema validation with Zod, and precedence rules. |
 | **[DEVELOPMENT.md](./DEVELOPMENT.md)** | Local development workflows, testing guidelines, strict ESM conventions, and build scripts. |
-| **[ROADMAP.md](./ROADMAP.md)** | Milestone map (M0–M6), scope specifications, and historical delivery logs. |
+| **[ROADMAP.md](../ROADMAP.md)** | Canonical roadmap/priorities (root file). |
 | **[Architecture Decision Records (ADRs)](./adr/README.md)** | Records of architectural decisions (ADR 0001–0004). |
 
 ---
