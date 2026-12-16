@@ -22,7 +22,7 @@ override the API-key identity** (body wins). The harness deliberately never
 sends them:
 
 - `LlmClient` builds the body from `ChatRequest` only — identity injection
-  would happen via `extraBody`, and the Echo Ops wiring sets only
+  would happen via `extraBody`, and the agent wiring sets only
   `service_name` and (optionally) `session_id`.
 - The committed env vars `AGENT_TENANT_ID` / `AGENT_USER_ID` exist for future
   use but are intentionally unused in M0/M1 (see

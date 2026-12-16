@@ -13,7 +13,7 @@ below ships in the current build; treat signatures as unstable until 1.0 (see
 - [LLM client](#llm-client)
 - [Agent loop](#agent-loop)
 - [Run tracing & observability](#run-tracing--observability)
-- [Echo Ops agent](#echo-ops-agent)
+- [Gateway diagnostics catalog](#gateway-diagnostics-catalog)
 - [Gmail tools](#gmail-tools)
 - [Gmail Assistant agent](#gmail-assistant-agent)
 - [Web studio & control plane](#web-studio--control-plane)
@@ -536,29 +536,19 @@ npm run inspect:runs -- --stats
 npm run inspect:runs -- --agent=gmail-assistant --slowest
 ```
 
-## Echo Ops agent
+## Gateway diagnostics catalog
 
 ```ts
-export interface CreateEchoOpsOptions {
-  config: AppConfig;
-  fetchImpl?: typeof fetch;
-}
-
-export interface EchoOpsAgent {
-  systemPrompt: string;         // ECHO_OPS_SYSTEM_PROMPT
-  registry: ToolRegistry;       // gateway_health today; full read-only set in M2
-  run(message: string, opts?: { signal?: AbortSignal; onEvent?: (e: RunEvent) => void }):
-    Promise<AgentResult>;
-}
-
-export function createEchoOpsAgent(opts: CreateEchoOpsOptions): EchoOpsAgent;
-export const ECHO_OPS_SYSTEM_PROMPT: string;
+export function createGatewayDiagnosticTools(client: GatewayClient): AnyToolDef[];
 ```
 
-`createEchoOpsAgent` is the wiring example to copy for new agents: config →
-`GatewayClient` (+ `LlmClient` with `service_name` as `extraBody`) → registry
-→ executor → `runAgent`. A second agent needs only a prompt + tool list
-(SPEC §16.6).
+Binds the nine read-only gateway tools (`gateway_health`, `list_traces`,
+`get_trace`, `get_trace_by_hash`, `cache_dashboard`, `latency_report`,
+`list_usage`, `recall_diagnostics`, `rerank_check`) to a `GatewayClient`.
+Register them on any `ToolRegistry` and drive them with `runAgent` from an
+agent definition of your own: a prompt + this tool list is all an agent needs
+(SPEC §16.6). Each factory (`createListTracesTool`, …) is exported
+individually for a narrower catalog.
 
 ## Gmail tools
 
@@ -1324,7 +1314,7 @@ export interface TrajectoryFixture {
   id: string;
   name: string;
   description: string;
-  agent: "echo-ops" | "gmail-assistant";
+  agent: "gateway" | "gmail-assistant";
   userPrompt: string;
   turns: TrajectoryTurn[];
   expected: ExpectedTrajectory;
@@ -1372,7 +1362,7 @@ export function assertTrajectory(
   toolInvocations: Array<{ step: number; name: string; args: Record<string, any> }>,
 ): TrajectoryAssertionResult;
 
-export function createHermeticTestEnvironment(agentType: "echo-ops" | "gmail-assistant"): {
+export function createHermeticTestEnvironment(agentType: "gateway" | "gmail-assistant"): {
   registry: ToolRegistry;
   executor: ToolExecutor;
 };
@@ -1448,7 +1438,7 @@ export const EVAL_FIXTURES: EvalFixture[];
 npm run eval:trajectories
 
 # Filter by agent or name:
-npm run eval:trajectories -- --agent=echo-ops
+npm run eval:trajectories -- --agent=gateway
 npm run eval:trajectories -- --filter=slowest
 
 # Run classification evals against configured gateway model:

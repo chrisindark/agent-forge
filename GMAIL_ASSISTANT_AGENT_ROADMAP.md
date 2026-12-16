@@ -29,13 +29,13 @@ src/agents/gmail-assistant/
 
 Responsibilities:
 
-- `agent.ts`: Export `createGmailAssistantAgent()` following the `createEchoOpsAgent()` factory pattern.
+- `agent.ts`: Export `createGmailAssistantAgent()` following the shared agent factory pattern.
 - `prompt.ts`: Define the system prompt and email-classification instructions.
 - `tools.ts`: Define Gmail-specific tools using the existing tool interfaces.
 
-Reuse the existing `EchoOpsAgent` pattern, shared types, `ToolRegistry`, `ToolExecutor`, and `runAgent()` where practical.
+Reuse the existing agent factory pattern, shared types, `ToolRegistry`, `ToolExecutor`, and `runAgent()` where practical.
 
-**Milestone:** Gmail Assistant can be instantiated and registered like Echo Ops, even before Gmail operations are implemented.
+**Milestone:** Gmail Assistant can be instantiated and registered like any other agent, even before Gmail operations are implemented.
 
 ## Phase 2 — Gmail OAuth and API integration
 

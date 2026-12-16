@@ -25,7 +25,7 @@ if one would unblock you.
 | --- | --- | --- |
 | `health-check` | 🚧 *next* | `GatewayClient.health()` + the `gateway_health` tool directly; hermetic variant with a mock fetch and a live variant via `npm run smoke`-style `.env` |
 | `custom-tool-loop` | ⬜ | Define a `ToolDef` (zod schema → OpenAI parameters), register, drive `runAgent` with a fake `LlmLike` — shows the never-throws executor contract end to end (ADR 0003) |
-| `echo-ops-live` | ⬜ | `createEchoOpsAgent` against a real gateway: health triage, `onEvent` capture, stop conditions in action |
+| `gateway-diagnostics-live` | ⬜ | `createGatewayDiagnosticTools` against a real gateway: health triage, `onEvent` capture, stop conditions in action |
 | `trace-correlation` | ⬜ | Per-call `X-Request-ID` seeding, `cache_info.exact_hash` → `/gateway-requests/by-hash/{hash}` join (ADR 0002 finding) |
 | `run-records` | ⬜ | `RunEvent` stream → JSONL (the M3 tracer's shape, demonstrated manually) |
 | `budget-guard` | ⬜ | `MAX_STEPS` / `RUN_BUDGET_TOKENS` / `TOOL_TIMEOUT_MS` interplay and the failure envelopes |
@@ -34,8 +34,8 @@ if one would unblock you.
 
 The closest runnable references today:
 
-- `src/smoke.ts` — live single-turn probe through `createEchoOpsAgent`.
-- `src/agents/echo-ops/agent.ts` — the full wiring pattern to copy for a new
-  agent (prompt + tool list only, SPEC §16.6).
+- `src/smoke.ts` — live `gateway_health` round trip plus a single-turn probe.
+- `src/agents/gmail-assistant/agent.ts` — the full wiring pattern to copy for a
+  new agent (prompt + tool list only, SPEC §16.6).
 - `tests/*.test.ts` — hermetic usage of every public API surface, including
   failure-path envelopes.

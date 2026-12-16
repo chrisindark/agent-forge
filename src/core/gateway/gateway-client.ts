@@ -1,8 +1,12 @@
 /**
- * Typed HTTP client for the Echo Gate gateway API.
+ * Typed HTTP client for the configured gateway API.
  *
- * Gateway-specific behavior (headers, health endpoints, later `cache_info`)
+ * Gateway-specific behavior (auth headers, health endpoints, later `cache_info`)
  * is isolated here so the harness runtime stays provider-agnostic (SPEC §5).
+ *
+ * Initially built against Echo Gate as the first target; the class itself is
+ * target-agnostic and can be pointed at another OpenAI-compatible gateway by
+ * changing `baseUrl` / `apiKey` / the tool catalog that consumes it.
  */
 import { GatewayError, parseRetryAfterMs } from "../errors.js";
 

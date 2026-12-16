@@ -915,10 +915,13 @@ describe("Phase 5 Classification Workflow & Batch Processing (agent.processBatch
       fetchImpl,
     });
 
-    const report = await agent.processBatch({
-      batchSize: 1,
-      dryRun: false,
-    });
+    const report = await agent.processBatch(
+      {
+        batchSize: 1,
+        dryRun: false,
+      },
+      { approvalHandler: async () => true, mutationBudget: 10 },
+    );
 
     expect(report.ok).toBe(true);
     expect(report.dryRun).toBe(false);
@@ -1294,10 +1297,13 @@ describe("Phase 6 Labeling & Inbox Policy (Invariants & LabelManager)", () => {
       fetchImpl,
     });
 
-    const report = await agent.processBatch({
-      batchSize: 1,
-      dryRun: false,
-    });
+    const report = await agent.processBatch(
+      {
+        batchSize: 1,
+        dryRun: false,
+      },
+      { approvalHandler: async () => true, mutationBudget: 10 },
+    );
 
     expect(report.ok).toBe(true);
     expect(modifiedPayloads).toHaveLength(1);
@@ -1997,6 +2003,8 @@ describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanup
         maxTotalMessages: 1,
         dryRun: false,
         allowArchiving: true,
+        approvalHandler: async () => true,
+        mutationBudget: 10,
       });
 
       expect(report.ok).toBe(true);

@@ -90,7 +90,7 @@ export function renderStudioHtml(): string {
       </div>
       <div id="status-gateway" class="flex items-center space-x-1.5 bg-slate-800/80 border border-slate-700/60 px-2.5 py-1 rounded-md text-slate-300">
         <span id="gateway-dot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
-        <span class="font-mono text-slate-400">Echo Gate:</span>
+        <span class="font-mono text-slate-400">Gateway:</span>
         <span id="gateway-status" class="font-semibold text-slate-200">Checking...</span>
       </div>
     </div>
@@ -1466,7 +1466,7 @@ export function renderStudioHtml(): string {
 
         container.innerHTML = 
           '<div class="grid grid-cols-2 md:grid-cols-4 gap-3 bg-slate-950 p-3.5 rounded-xl border border-slate-800">' +
-            '<div><div class="text-[10px] text-slate-500 uppercase">Agent</div><div class="font-semibold text-white mt-0.5">' + esc(r.agent || 'echo-ops') + '</div></div>' +
+            '<div><div class="text-[10px] text-slate-500 uppercase">Agent</div><div class="font-semibold text-white mt-0.5">' + esc(r.agent || 'unknown') + '</div></div>' +
             '<div><div class="text-[10px] text-slate-500 uppercase">Status</div><div class="font-semibold mt-0.5 ' + (r.ok ? 'text-emerald-400' : 'text-rose-400') + '">' + (r.ok ? 'SUCCESS' : 'FAILED') + '</div></div>' +
             '<div><div class="text-[10px] text-slate-500 uppercase">Duration</div><div class="font-mono text-white mt-0.5">' + esc(durationSec) + '</div></div>' +
             '<div><div class="text-[10px] text-slate-500 uppercase">Total Tokens</div><div class="font-mono text-emerald-400 mt-0.5">' + (r.usage?.total_tokens || 0).toLocaleString() + '</div></div>' +

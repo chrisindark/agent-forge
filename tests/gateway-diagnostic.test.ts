@@ -16,7 +16,7 @@ import {
   createRecallDiagnosticsTool,
   createRerankCheckTool,
 } from "../src/tools/gateway/retrieval.js";
-import { createEchoOpsTools } from "../src/agents/echo-ops/tools.js";
+import { createGatewayDiagnosticTools } from "../src/tools/gateway/index.js";
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -247,14 +247,14 @@ describe("M2 diagnostic tools", () => {
     expect(JSON.parse(init.body)).toEqual({ query: "refund policy", candidates: ["a", "b"] });
   });
 
-  it("binds the full nine-tool catalog to Echo Ops", () => {
+  it("binds the full nine-tool catalog", () => {
     const client = new GatewayClient({
       baseUrl: "http://gw",
       apiKey: "k",
       fetchImpl: mockFetch({}),
     });
     expect(
-      createEchoOpsTools(client)
+      createGatewayDiagnosticTools(client)
         .map((tool) => tool.name)
         .sort(),
     ).toEqual([

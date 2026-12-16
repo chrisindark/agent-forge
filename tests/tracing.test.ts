@@ -110,7 +110,7 @@ describe("Milestone 3 (M3) — Run Tracing, Correlation & Observability", () => 
     it("extracts correlation tokens (runId, requestIds, exactHashes) from RunRecord", () => {
       const mockRun: RunRecord = {
         runId: "run-999",
-        agent: "echo-ops",
+        agent: "gateway",
         startedAt: new Date().toISOString(),
         finishedAt: new Date().toISOString(),
         durationMs: 450,
@@ -226,7 +226,7 @@ describe("Milestone 3 (M3) — Run Tracing, Correlation & Observability", () => 
 
       await tracer.recordRun({
         runId: "run-ok-1",
-        agent: "echo-ops",
+        agent: "gateway",
         startedAt: new Date().toISOString(),
         finishedAt: new Date().toISOString(),
         durationMs: 100,
@@ -241,7 +241,7 @@ describe("Milestone 3 (M3) — Run Tracing, Correlation & Observability", () => 
 
       await tracer.recordRun({
         runId: "run-fail-1",
-        agent: "echo-ops",
+        agent: "gateway",
         startedAt: new Date().toISOString(),
         finishedAt: new Date().toISOString(),
         durationMs: 250,
@@ -270,8 +270,8 @@ describe("Milestone 3 (M3) — Run Tracing, Correlation & Observability", () => 
         events: [],
       });
 
-      const echoRuns = await tracer.listRuns({ agent: "echo-ops" });
-      expect(echoRuns).toHaveLength(2);
+      const gatewayRuns = await tracer.listRuns({ agent: "gateway" });
+      expect(gatewayRuns).toHaveLength(2);
 
       const failedRuns = await tracer.listRuns({ status: "failed" });
       expect(failedRuns).toHaveLength(1);
@@ -281,7 +281,7 @@ describe("Milestone 3 (M3) — Run Tracing, Correlation & Observability", () => 
       expect(stats.totalRuns).toBe(3);
       expect(stats.successfulRuns).toBe(2);
       expect(stats.failedRuns).toBe(1);
-      expect(stats.runsByAgent["echo-ops"]).toBe(2);
+      expect(stats.runsByAgent["gateway"]).toBe(2);
       expect(stats.runsByAgent["gmail-assistant"]).toBe(1);
     });
 
@@ -290,7 +290,7 @@ describe("Milestone 3 (M3) — Run Tracing, Correlation & Observability", () => 
 
       await tracer.recordRun({
         runId: "persistent-run-1",
-        agent: "echo-ops",
+        agent: "gateway",
         startedAt: new Date().toISOString(),
         finishedAt: new Date().toISOString(),
         durationMs: 120,

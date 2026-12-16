@@ -6,7 +6,7 @@
  * can safely evaluate and enforce inbox actions.
  */
 import { z } from "zod";
-import type { RunEvent } from "../../core/types.js";
+import type { RunEvent, ToolApprovalHandler } from "../../core/types.js";
 import type { AgentEvent } from "../../core/tracing/events.js";
 
 export const EMAIL_CATEGORIES = [
@@ -45,6 +45,12 @@ export interface GmailRunOptions {
   parentRunId?: string;
   /** Tenant scope stamped onto emitted AgentEvents (e.g. for SQLite sinks). */
   tenantId?: string;
+  /** Approval gate for mutating tools. Omit to fail closed (mutations denied). */
+  approvalHandler?: ToolApprovalHandler;
+  /** Max mutating tool calls for this run. Defaults to 0 (read-only). */
+  mutationBudget?: number;
+  /** When true, approval/budget violations halt the run immediately. */
+  failFastOnMutationViolation?: boolean;
 }
 
 export const EMAIL_IMPORTANCE = ["high", "normal", "low"] as const;

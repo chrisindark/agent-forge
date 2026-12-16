@@ -1,10 +1,13 @@
 /**
- * Echo Gate retrieval diagnostics (M2): recall_diagnostics, rerank_check.
+ * Gateway retrieval diagnostics (M2): recall_diagnostics, rerank_check.
  *
  * Both endpoints are POST + read-only: they run a lookup/score against the
- * gateway's cache and verifier, and mutate nothing. Network access goes
- * through `GatewayClient` so auth, timeouts, and error mapping stay
+ * configured gateway's cache and verifier, and mutate nothing. Network access
+ * goes through `GatewayClient` so auth, timeouts, and error mapping stay
  * centralized.
+ *
+ * Initially built against Echo Gate's retrieval/verifier endpoints as the first
+ * target.
  */
 import { z } from "zod";
 import type { ToolContext, ToolDef } from "../../core/types.js";
@@ -50,7 +53,7 @@ export function createRecallDiagnosticsTool(client: GatewayClient): ToolDef<Reca
   return {
     name: "recall_diagnostics",
     description:
-      "Ask Echo Gate whether a prompt would hit the cache: posts the full messages array for the given " +
+      "Ask the configured gateway whether a prompt would hit the cache: posts the full messages array for the given " +
       "model to exact-search and returns the recalled entries (exact/semantic match details). Use it to " +
       "explain why a prompt did or did not cache. Read-only.",
     schema: RecallDiagnosticsArgs,
@@ -95,7 +98,7 @@ export function createRerankCheckTool(client: GatewayClient): ToolDef<RerankChec
   return {
     name: "rerank_check",
     description:
-      "Score candidate documents against a query with Echo Gate's rerank verifier: returns the ranking " +
+      "Score candidate documents against a query with the configured gateway's rerank verifier: returns the ranking " +
       "(indices and scores) the gateway would use for retrieval. Use it to sanity-check retrieval " +
       "quality; it does not change any stored data. Read-only.",
     schema: RerankCheckArgs,

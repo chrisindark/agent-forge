@@ -6,14 +6,17 @@
  * - Saves pagination checkpoints (`nextPageToken`) to resume seamlessly after stops.
  * - Strictly enforces Phase 6 non-destructive invariants (zero delete, zero unread removal).
  */
-import type { TokenUsage } from "../../core/types.js";
+import type { TokenUsage, ToolApprovalHandler } from "../../core/types.js";
 import { emptyUsage, addUsage } from "../../core/types.js";
 import { EventPublisher } from "../../core/tracing/events.js";
+import { ToolExecutor } from "../../core/tools/executor.js";
+import { ToolRegistry } from "../../core/tools/registry.js";
 import {
   GmailError,
   type GmailClient,
   type GmailMessageDetail,
 } from "../../tools/gmail/gmail-client.js";
+import { createApplyLabelTool, createCreateLabelTool } from "../../tools/gmail/index.js";
 import { evaluateInboxPolicy, type PolicyOptions } from "./policy.js";
 import { LabelManager } from "./label-manager.js";
 import type { ThreadInputForClassification } from "./prompt.js";
@@ -73,6 +76,11 @@ export interface InboxCleanupOptions {
    * 0 disables). Heartbeats stop automatically at `run.finished`.
    */
   heartbeatIntervalMs?: number;
+  /** Required for non-dry-run label application; fail-closed when missing. */
+  approvalHandler?: ToolApprovalHandler;
+  /** Max mutating Gmail operations for this cleanup run. Default: 0 (deny). */
+  mutationBudget?: number;
+  toolTimeoutMs?: number;
 }
 
 export interface CleanupRunReport {
@@ -226,6 +234,23 @@ export async function runInboxCleanup(
   if (labelManager) {
     await labelManager.loadLabels(runOpts?.signal);
   }
+
+  // Mutations go through ToolExecutor so approval/budget/timeout/audit semantics apply.
+  // Fail closed: explicit approval handler + positive mutation budget required.
+  const mutationRegistry = new ToolRegistry();
+  mutationRegistry.register(createCreateLabelTool(gmailClient));
+  mutationRegistry.register(createApplyLabelTool(gmailClient));
+  const mutationBudget = opts?.mutationBudget ?? 0;
+  const mutationExecutor = new ToolExecutor(mutationRegistry, {
+    defaultTimeoutMs: opts?.toolTimeoutMs ?? 10_000,
+    mutationBudget,
+    approvalHandler: opts?.approvalHandler,
+  });
+  const allowMutations = !dryRun && Boolean(opts?.approvalHandler) && mutationBudget > 0;
+  const mutationBlockReason =
+    !dryRun && !allowMutations
+      ? "Mutating label action blocked: explicit approval handler and mutation budget are required (fail-closed)."
+      : undefined;
 
   let lastClassifierCallTime = 0;
   let fatalAuthError: string | undefined;
@@ -483,33 +508,78 @@ export async function runInboxCleanup(
 
       if (!dryRun && labelManager && (hasLabelsToApply || hasLabelsToRemove)) {
         const existingIds = new Set(detail.labelIds ?? []);
+
+        const resolveIds = async (names: string[], autoCreate: boolean): Promise<string[]> => {
+          const ids: string[] = [];
+          for (const name of names) {
+            const upper = name.toUpperCase();
+            let id = labelManager.getLabelId(name);
+            if (
+              !id &&
+              ["INBOX", "UNREAD", "STARRED", "IMPORTANT", "SPAM", "TRASH"].includes(upper)
+            ) {
+              id = upper;
+            }
+            if (!id && autoCreate) {
+              const outcome = await mutationExecutor.run(
+                {
+                  id: `create-label-${detail.id}-${name}`,
+                  type: "function",
+                  function: { name: "create_label", arguments: JSON.stringify({ name }) },
+                },
+                { runId, signal: runOpts?.signal },
+              );
+              if (!outcome.ok) {
+                throw new Error(outcome.error?.message ?? `Failed to create label "${name}"`);
+              }
+              await labelManager.loadLabels(runOpts?.signal, true);
+              id = labelManager.getLabelId(name);
+            }
+            if (id) ids.push(id);
+          }
+          return ids;
+        };
+
         try {
-          const targetAddLabelIds = hasLabelsToApply
-            ? (
-                await labelManager.resolveLabelIds(policy.labelsToApply, true, runOpts?.signal)
-              ).filter((id) => !existingIds.has(id))
-            : [];
-
-          const targetRemoveLabelIds = hasLabelsToRemove
-            ? (
-                await labelManager.resolveLabelIds(policy.labelsToRemove, false, runOpts?.signal)
-              ).filter((id) => existingIds.has(id) || id === "INBOX")
-            : [];
-
-          if (targetAddLabelIds.length > 0 || targetRemoveLabelIds.length > 0) {
-            await gmailClient.modifyMessage(
-              detail.id,
-              {
-                addLabelIds: targetAddLabelIds.length > 0 ? targetAddLabelIds : undefined,
-                removeLabelIds: targetRemoveLabelIds.length > 0 ? targetRemoveLabelIds : undefined,
-              },
-              runOpts?.signal,
-            );
-            appliedLabelIds = targetAddLabelIds;
-            removedLabelIds = targetRemoveLabelIds;
+          if (mutationBlockReason) {
+            error = mutationBlockReason;
           } else {
-            appliedLabelIds = [];
-            removedLabelIds = [];
+            const targetAddLabelIds = hasLabelsToApply
+              ? (await resolveIds(policy.labelsToApply, true)).filter((id) => !existingIds.has(id))
+              : [];
+
+            const targetRemoveLabelIds = hasLabelsToRemove
+              ? (await resolveIds(policy.labelsToRemove, false)).filter(
+                  (id) => existingIds.has(id) || id === "INBOX",
+                )
+              : [];
+
+            if (targetAddLabelIds.length > 0 || targetRemoveLabelIds.length > 0) {
+              const outcome = await mutationExecutor.run(
+                {
+                  id: `apply-label-${detail.id}`,
+                  type: "function",
+                  function: {
+                    name: "apply_label",
+                    arguments: JSON.stringify({
+                      messageId: detail.id,
+                      addLabelIds: targetAddLabelIds,
+                      removeLabelIds: targetRemoveLabelIds,
+                    }),
+                  },
+                },
+                { runId, signal: runOpts?.signal },
+              );
+              if (!outcome.ok) {
+                error = outcome.error?.message ?? "Label application failed";
+              } else {
+                appliedLabelIds = targetAddLabelIds;
+                removedLabelIds = targetRemoveLabelIds;
+              }
+            } else {
+              appliedLabelIds = [];
+              removedLabelIds = [];
+            }
           }
         } catch (err) {
           error = err instanceof Error ? err.message : String(err);

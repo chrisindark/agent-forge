@@ -11,6 +11,9 @@ End-to-end path from clone to a working agent run. For variable semantics see
   agent's LLM calls). Everything else — typecheck, build, the whole test suite
   — is hermetic and needs no gateway.
 
+  Echo Gate is the current reference gateway; the harness targets a configured
+  gateway, with its specifics isolated in an adapter layer.
+
 ## 2. Install
 
 ```bash
@@ -37,7 +40,7 @@ Optionally tune `AGENT_PROVIDER`, `AGENT_MODEL`, `MAX_STEPS`, budgets — see
 
 ```bash
 npm run typecheck   # tsc clean over src+tests
-npm test            # 223 hermetic tests (mock fetch / fake LLM)
+npm test            # 302 hermetic tests (mock fetch / fake LLM)
 npm run build       # dist/ ESM + declarations
 ```
 
@@ -60,6 +63,9 @@ Steps actually performed for M1 (record of what worked):
    rules exist for your tenant before assuming a raised limit applies
    (see [rate-limiting.md](./rate-limiting.md)).
 
+Echo Gate is the current reference gateway; these provisioning steps are
+specific to it. A different gateway would have its own provisioning path.
+
 ## 6. Smoke-test against the gateway
 
 ```bash
@@ -73,20 +79,39 @@ Single-turn completion + `gateway_health` round trip Expected results:
   `status:0` and a clear hint — this is expected while Echo Gate isn't running
   locally (see [troubleshooting.md](./troubleshooting.md)).
 
-## 7. Run (and embed) the first agent
+## 7. Run a tool, then an agent
+
+The gateway diagnostics catalog is a plain list of `ToolDef`s — register it on
+any `ToolRegistry` and run a call through the executor:
 
 ```ts
 import "dotenv/config";
-import { createEchoOpsAgent, loadConfig } from "./src/index.js"; // or "agent-forge" once published
+import {
+  GatewayClient,
+  ToolExecutor,
+  ToolRegistry,
+  createGatewayDiagnosticTools,
+  loadConfig,
+} from "./src/index.js"; // or "agent-forge" once published
 
-const agent = createEchoOpsAgent({ config: loadConfig() });
+const config = loadConfig();
+const registry = new ToolRegistry();
+for (const tool of createGatewayDiagnosticTools(
+  new GatewayClient({ baseUrl: config.GATEWAY_URL, apiKey: config.GATEWAY_API_KEY }),
+)) {
+  registry.register(tool);
+}
 
-const events: unknown[] = [];
-const result = await agent.run("Is the gateway healthy right now?", {
-  onEvent: (e) => events.push(e), // AgentEvent stream (see RunTracer for persistence)
-});
-console.log(result.ok, result.content, result.usage);
+const outcome = await new ToolExecutor(registry, config.TOOL_TIMEOUT_MS).run(
+  { id: "call-1", type: "function", function: { name: "gateway_health", arguments: "{}" } },
+  { runId: "run-1" },
+);
+console.log(outcome.ok, outcome.result ?? outcome.error);
 ```
+
+For a full reasoning loop, wrap a prompt + tool list around `runAgent` (recipe:
+[`.agents/skills/add-agent`](../.agents/skills/add-agent/SKILL.md)), or use the
+shipped `createGmailAssistantAgent` (see below).
 
 Or drive the composed pieces directly with an `LlmClient` + custom
 `ToolRegistry` + `runAgent` (full example: [API_REFERENCE.md](../API_REFERENCE.md)).
@@ -97,7 +122,7 @@ Or drive the composed pieces directly with an `LlmClient` + custom
   `src/tools/gateway/health.ts` as the template.
 - Understand run/steps/budgets/stop conditions:
   [concepts.md](./concepts.md).
-- What the harness depends on from Echo Gate, and where its constraints shape
-  behavior (no streaming, tool-turns uncached, effective model read-back):
-  [caching.md](./caching.md) and
+- What the current reference gateway (Echo Gate) provides, and where its
+  constraints shape behavior (no streaming, tool-turns uncached, effective model
+  read-back): [caching.md](./caching.md) and
   [token-accounting.md](./token-accounting.md).

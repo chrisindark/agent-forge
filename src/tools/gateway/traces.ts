@@ -1,9 +1,11 @@
 /**
- * Echo Gate trace tools (M2): list_traces, get_trace, get_trace_by_hash.
+ * Gateway trace tools (M2): list_traces, get_trace, get_trace_by_hash.
  *
  * Read-only wrappers over `/api/v1/gateway-requests/...`. All network access
  * goes through `GatewayClient` so auth, timeouts, and error mapping stay
  * centralized.
+ *
+ * Initially built against Echo Gate's trace endpoints as the first target.
  */
 import { z } from "zod";
 import type { ToolContext, ToolDef } from "../../core/types.js";
@@ -54,7 +56,7 @@ export function createListTracesTool(client: GatewayClient): ToolDef<ListTracesA
   return {
     name: "list_traces",
     description:
-      "List recent gateway request traces from Echo Gate, optionally filtered by routing decision, " +
+      "List recent gateway request traces from the configured gateway, optionally filtered by routing decision, " +
       "minimum latency, error presence, evaluation status, time range, and limit. Read-only.",
     schema: ListTracesArgs,
     handler: async (args: ListTracesArgs, ctx: ToolContext) => {

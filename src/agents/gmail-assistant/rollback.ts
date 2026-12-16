@@ -3,6 +3,9 @@
  * Reverts labels added, restores removed INBOX labels, and updates SQLite audit records.
  */
 import type { GmailClient } from "../../tools/gmail/gmail-client.js";
+import { ToolExecutor } from "../../core/tools/executor.js";
+import { ToolRegistry } from "../../core/tools/registry.js";
+import { createApplyLabelTool } from "../../tools/gmail/index.js";
 import { LabelManager } from "./label-manager.js";
 import type { RollbackItemResult, RollbackRunResult, TriageStore } from "./storage/types.js";
 
@@ -65,14 +68,31 @@ export async function rollbackEmail(
 
   try {
     if (labelsToRemove.length > 0 || labelsToRestore.length > 0) {
-      await gmailClient.modifyMessage(
-        messageId,
+      const registry = new ToolRegistry().register(createApplyLabelTool(gmailClient));
+      const executor = new ToolExecutor(registry, {
+        defaultTimeoutMs: 10_000,
+        mutationBudget: 1,
+        // Rollback is an explicit operator action (CLI/Studio button); gate remains fail-closed for unknown callers.
+        approvalHandler: async () => true,
+      });
+      const outcome = await executor.run(
         {
-          addLabelIds: labelsToRestore.length > 0 ? labelsToRestore : undefined,
-          removeLabelIds: labelsToRemove.length > 0 ? labelsToRemove : undefined,
+          id: `rollback-${tenantId}-${messageId}`,
+          type: "function",
+          function: {
+            name: "apply_label",
+            arguments: JSON.stringify({
+              messageId,
+              addLabelIds: labelsToRestore,
+              removeLabelIds: labelsToRemove,
+            }),
+          },
         },
-        opts?.signal,
+        { runId: `rollback-${messageId}`, signal: opts?.signal },
       );
+      if (!outcome.ok) {
+        throw new Error(outcome.error?.message ?? "Rollback label mutation failed");
+      }
     }
 
     // Update record status in SQLite

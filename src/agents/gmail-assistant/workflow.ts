@@ -5,9 +5,12 @@
  * deterministic policy evaluation, dry-run reporting, label application, and
  * stepwise lifecycle observability.
  */
-import type { TokenUsage } from "../../core/types.js";
+import type { TokenUsage, ToolApprovalHandler } from "../../core/types.js";
 import { emptyUsage } from "../../core/types.js";
+import { ToolExecutor } from "../../core/tools/executor.js";
+import { ToolRegistry } from "../../core/tools/registry.js";
 import type { GmailClient, GmailMessageDetail } from "../../tools/gmail/gmail-client.js";
+import { createApplyLabelTool, createCreateLabelTool } from "../../tools/gmail/index.js";
 import { evaluateInboxPolicy, type PolicyDecision, type PolicyOptions } from "./policy.js";
 import { LabelManager } from "./label-manager.js";
 import type { ThreadInputForClassification } from "./prompt.js";
@@ -111,6 +114,11 @@ export type GmailStep =
 
 export interface GmailWorkflowRunOptions extends GmailRunOptions {
   onStep?: (step: GmailStep) => void;
+  /** Required for non-dry-run label application; fail-closed when missing. */
+  approvalHandler?: ToolApprovalHandler;
+  /** Max mutating Gmail operations for this workflow run. Default: 0 (deny). */
+  mutationBudget?: number;
+  toolTimeoutMs?: number;
 }
 
 /**
@@ -310,43 +318,112 @@ export async function* runClassificationWorkflowStepwise(
     const labelManager = new LabelManager(gmailClient, opts?.policyOptions?.taxonomy);
     await labelManager.loadLabels(runOpts?.signal);
 
+    // Mutations go through ToolExecutor so approval/budget/timeout/audit semantics apply.
+    // Fail closed: explicit approval handler + positive mutation budget required.
+    const mutationRegistry = new ToolRegistry();
+    mutationRegistry.register(createCreateLabelTool(gmailClient));
+    mutationRegistry.register(createApplyLabelTool(gmailClient));
+    const mutationBudget = runOpts?.mutationBudget ?? 0;
+    const mutationExecutor = new ToolExecutor(mutationRegistry, {
+      defaultTimeoutMs: runOpts?.toolTimeoutMs ?? 10_000,
+      mutationBudget,
+      approvalHandler: runOpts?.approvalHandler,
+    });
+    const allowMutations = Boolean(runOpts?.approvalHandler) && mutationBudget > 0;
+    const mutationBlockReason = !allowMutations
+      ? "Mutating label action blocked: explicit approval handler and mutation budget are required (fail-closed)."
+      : undefined;
+
     for (let i = 0; i < records.length; i++) {
       const rec = records[i]!;
       const detail = details[i];
+      if (!detail) continue;
       if (runOpts?.signal?.aborted) break;
 
       const hasLabelsToApply = rec.policy.labelsToApply.length > 0;
       const hasLabelsToRemove = rec.policy.labelsToRemove.length > 0;
       if (!hasLabelsToApply && !hasLabelsToRemove) continue;
 
-      const existingIds = new Set(detail?.labelIds ?? []);
-      const targetAddLabelIds = hasLabelsToApply
-        ? (
-            await labelManager.resolveLabelIds(rec.policy.labelsToApply, true, runOpts?.signal)
-          ).filter((id) => !existingIds.has(id))
-        : [];
+      const existingIds = new Set(detail.labelIds ?? []);
 
-      const targetRemoveLabelIds = hasLabelsToRemove
-        ? (
-            await labelManager.resolveLabelIds(rec.policy.labelsToRemove, false, runOpts?.signal)
-          ).filter((id) => existingIds.has(id) || id === "INBOX")
-        : [];
-
-      if (targetAddLabelIds.length > 0 || targetRemoveLabelIds.length > 0) {
-        try {
-          await gmailClient.modifyMessage(
-            rec.messageId,
-            {
-              addLabelIds: targetAddLabelIds.length > 0 ? targetAddLabelIds : undefined,
-              removeLabelIds: targetRemoveLabelIds.length > 0 ? targetRemoveLabelIds : undefined,
-            },
-            runOpts?.signal,
-          );
-          rec.appliedLabelIds = targetAddLabelIds;
-          rec.removedLabelIds = targetRemoveLabelIds;
-        } catch (err) {
-          rec.error = err instanceof Error ? err.message : String(err);
+      // Resolve ids using ToolExecutor for create_label when a label is missing.
+      const resolveIds = async (names: string[], autoCreate: boolean): Promise<string[]> => {
+        const ids: string[] = [];
+        for (const name of names) {
+          const upper = name.toUpperCase();
+          let id = labelManager.getLabelId(name);
+          if (!id && ["INBOX", "UNREAD", "STARRED", "IMPORTANT", "SPAM", "TRASH"].includes(upper)) {
+            id = upper;
+          }
+          if (!id && autoCreate) {
+            const outcome = await mutationExecutor.run(
+              {
+                id: `create-label-${detail.id}-${name}`,
+                type: "function",
+                function: { name: "create_label", arguments: JSON.stringify({ name }) },
+              },
+              { runId: runOpts?.runId ?? "gmail-workflow", signal: runOpts?.signal },
+            );
+            if (!outcome.ok) {
+              throw new Error(outcome.error?.message ?? `Failed to create label "${name}"`);
+            }
+            const result = outcome.result as { id?: string; name?: string } | null;
+            if (result?.id && result?.name) {
+              // keep local cache coherent
+              await labelManager.loadLabels(runOpts?.signal, true);
+              id = labelManager.getLabelId(name) ?? result.id;
+            } else {
+              await labelManager.loadLabels(runOpts?.signal, true);
+              id = labelManager.getLabelId(name);
+            }
+          }
+          if (id) ids.push(id);
         }
+        return ids;
+      };
+
+      try {
+        if (mutationBlockReason) {
+          rec.error = mutationBlockReason;
+        } else {
+          const targetAddLabelIds = hasLabelsToApply
+            ? (await resolveIds(rec.policy.labelsToApply, true)).filter(
+                (id) => !existingIds.has(id),
+              )
+            : [];
+
+          const targetRemoveLabelIds = hasLabelsToRemove
+            ? (await resolveIds(rec.policy.labelsToRemove, false)).filter(
+                (id) => existingIds.has(id) || id === "INBOX",
+              )
+            : [];
+
+          if (targetAddLabelIds.length > 0 || targetRemoveLabelIds.length > 0) {
+            const outcome = await mutationExecutor.run(
+              {
+                id: `apply-label-${detail.id}`,
+                type: "function",
+                function: {
+                  name: "apply_label",
+                  arguments: JSON.stringify({
+                    messageId: rec.messageId,
+                    addLabelIds: targetAddLabelIds,
+                    removeLabelIds: targetRemoveLabelIds,
+                  }),
+                },
+              },
+              { runId: runOpts?.runId ?? "gmail-workflow", signal: runOpts?.signal },
+            );
+            if (!outcome.ok) {
+              rec.error = outcome.error?.message ?? "Label application failed";
+            } else {
+              rec.appliedLabelIds = targetAddLabelIds;
+              rec.removedLabelIds = targetRemoveLabelIds;
+            }
+          }
+        }
+      } catch (err) {
+        rec.error = err instanceof Error ? err.message : String(err);
       }
 
       yield {

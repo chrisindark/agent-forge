@@ -138,37 +138,47 @@ export class ToolExecutor {
       }
 
       const effectiveApprovalHandler = ctx.approvalHandler ?? this.approvalHandler;
-      if (effectiveApprovalHandler) {
-        const approvalReq: ToolApprovalRequest = {
-          toolName: tool.name,
-          arguments: parsed.data,
-          callId: call.id,
-          runId: ctx.runId,
-          mutationsExecutedSoFar: this.mutationsExecuted,
-          mutationBudget: effectiveBudget,
-        };
+      const approvalReq: ToolApprovalRequest = {
+        toolName: tool.name,
+        arguments: parsed.data,
+        callId: call.id,
+        runId: ctx.runId,
+        mutationsExecutedSoFar: this.mutationsExecuted,
+        mutationBudget: effectiveBudget,
+      };
 
-        let approved: boolean;
-        try {
-          approved = await effectiveApprovalHandler(approvalReq);
-        } catch {
-          approved = false;
-        }
+      if (!effectiveApprovalHandler) {
+        const decisionReason = `Approval denied for mutating tool "${tool.name}": no approval handler configured (fail-closed).`;
+        this.onApprovalDecision?.(approvalReq, false, decisionReason);
+        return finish({
+          ok: false,
+          error: {
+            code: "approval_rejected",
+            message: decisionReason,
+          },
+        });
+      }
 
-        const decisionReason = approved
-          ? undefined
-          : `Approval denied for mutating tool "${tool.name}".`;
-        this.onApprovalDecision?.(approvalReq, approved, decisionReason);
+      let approved: boolean;
+      try {
+        approved = await effectiveApprovalHandler(approvalReq);
+      } catch {
+        approved = false;
+      }
 
-        if (!approved) {
-          return finish({
-            ok: false,
-            error: {
-              code: "approval_rejected",
-              message: decisionReason || `Approval denied for mutating tool "${tool.name}".`,
-            },
-          });
-        }
+      const decisionReason = approved
+        ? undefined
+        : `Approval denied for mutating tool "${tool.name}".`;
+      this.onApprovalDecision?.(approvalReq, approved, decisionReason);
+
+      if (!approved) {
+        return finish({
+          ok: false,
+          error: {
+            code: "approval_rejected",
+            message: decisionReason || `Approval denied for mutating tool "${tool.name}".`,
+          },
+        });
       }
     }
 

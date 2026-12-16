@@ -177,7 +177,10 @@ describe("ToolExecutor", () => {
 
     it("enforces mutation budget and rejects when budget is exceeded", async () => {
       const registry = new ToolRegistry().register(mutatingTool());
-      const executor = new ToolExecutor(registry, { mutationBudget: 1 });
+      const executor = new ToolExecutor(registry, {
+        mutationBudget: 1,
+        approvalHandler: async () => true,
+      });
 
       // First mutating call succeeds
       const outcome1 = await executor.run(call("delete_item", { id: "item-1" }), ctx);
@@ -242,6 +245,26 @@ describe("ToolExecutor", () => {
       expect(outcome.ok).toBe(true);
       expect(outcome.result).toEqual({ deleted: "approved-item" });
       expect(executor.getMutationsExecuted()).toBe(1);
+    });
+
+    it("denies mutating calls by default when no approval handler is configured (fail closed)", async () => {
+      const registry = new ToolRegistry().register(mutatingTool());
+      const onDecision = vi.fn();
+      const executor = new ToolExecutor(registry, {
+        mutationBudget: 5,
+        onApprovalDecision: onDecision,
+      });
+
+      const outcome = await executor.run(call("delete_item", { id: "no-handler" }), ctx);
+      expect(outcome.ok).toBe(false);
+      expect(outcome.error?.code).toBe("approval_rejected");
+      expect(outcome.error?.message).toMatch(/no approval handler configured/);
+      expect(onDecision).toHaveBeenCalledWith(
+        expect.objectContaining({ toolName: "delete_item" }),
+        false,
+        expect.stringMatching(/fail-closed/),
+      );
+      expect(executor.getMutationsExecuted()).toBe(0);
     });
 
     it("supports per-call context overrides for budget and approval", async () => {

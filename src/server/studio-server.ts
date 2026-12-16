@@ -582,6 +582,11 @@ export class StudioServer {
               allowArchiving,
               resumeFromCheckpoint: resume,
               delayBetweenBatchesMs: delayMs,
+              // Local/operator Studio: explicit non-dry-run request is treated as an approved batch action.
+              // Mutations still go through ToolExecutor approval+budget.
+              approvalHandler: dryRun ? undefined : async () => true,
+              mutationBudget: dryRun ? 0 : Math.max(1, maxTotalMessages * 5),
+              toolTimeoutMs: this.config.TOOL_TIMEOUT_MS,
             },
             {
               onEvent: (event) => {
@@ -1093,6 +1098,12 @@ export class StudioServer {
           dryRun: this.schedulerStatus.dryRun,
           allowArchiving: this.schedulerStatus.allowArchiving,
           resumeFromCheckpoint: true,
+          // Scheduler is an operator-configured local action; non-dry-run requires explicit approval+budget.
+          approvalHandler: this.schedulerStatus.dryRun ? undefined : async () => true,
+          mutationBudget: this.schedulerStatus.dryRun
+            ? 0
+            : Math.max(1, this.schedulerStatus.maxTotalMessages * 5),
+          toolTimeoutMs: this.config.TOOL_TIMEOUT_MS,
         },
         {
           onEvent: (event) => traceSink(event),

@@ -1,6 +1,8 @@
 /**
- * `gateway_health` tool — health triage across Echo Gate's three health
- * endpoints (SPEC §3.1.1, §9).
+ * `gateway_health` tool — health triage across the configured gateway's three
+ * health endpoints (SPEC §3.1.1, §9).
+ *
+ * Initially built against Echo Gate's health endpoints as the first target.
  */
 import { z } from "zod";
 import type { ToolDef } from "../../core/types.js";
@@ -18,7 +20,7 @@ export function createGatewayHealthTool(
   return {
     name: "gateway_health",
     description:
-      "Check the health of the Echo Gate gateway and its backing services. " +
+      "Check the health of the configured gateway and its backing services. " +
       "Returns readiness, background worker (Celery), and queue (worker/celery) status; " +
       "the `degraded` array names any subsystem not reporting ok.",
     schema: ArgsSchema,

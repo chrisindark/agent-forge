@@ -405,6 +405,10 @@ async function run(opts: CliOptions): Promise<void> {
         delayBetweenBatchesMs: opts.delayMs,
         maxRpm: effectiveRpm,
         maxRetries: opts.retries,
+        // Local operator CLI: explicit --apply means the human approved this run.
+        // Non-dry-run requires bounded mutation budget; dry-run remains read-only.
+        approvalHandler: opts.dryRun ? undefined : async () => true,
+        mutationBudget: opts.dryRun ? 0 : Math.max(1, opts.maxTotalMessages * 5),
         onProgress: opts.json
           ? undefined
           : (p) => {

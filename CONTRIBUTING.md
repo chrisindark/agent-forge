@@ -7,7 +7,7 @@ documentation-first structure — keep code and docs moving together.
 
 ```bash
 npm install
-npm test     # 303 hermetic tests; no gateway needed
+npm test     # 302 hermetic tests; no gateway needed
 ```
 
 ## Before you open a PR
@@ -64,7 +64,7 @@ Run `npm run format` (or `npm run lint:fix`) to apply both automatically.
 - One logical change per PR. Link the milestone it advances (M0–M6) from
   [ROADMAP.md](./ROADMAP.md).
 - Include test counts in the PR description if tests were added/removed
-  ("expects 223 → 226").
+  ("expects 302 → 305").
 
 ## Adding a tool (M0–M2 pattern)
 
@@ -74,8 +74,8 @@ See `src/tools/gateway/health.ts` as the minimal template:
 2. Derive `parameters` from the schema — only override when the model-facing
    schema must differ from the validation schema.
 3. Marshal HTTP details inside the handler; treat the response as data.
-4. Register through the agent's `createEchoOpsTools` wiring — not by importing
-   into `core/`.
+4. Register through a tool catalog (`createGatewayDiagnosticTools`) or an
+   agent's own factory — not by importing into `core/`.
 5. Add an executor test covering the success path *and* at least one structured
    error outcome.
 

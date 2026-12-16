@@ -2,14 +2,14 @@
 
 Agent Forge is an agent framework with a built-in execution harness, written in
 TypeScript for Node 20+. It runs agents against any OpenAI-compatible LLM
-endpoint, using **Echo Gate** (`http://localhost:8000`) as the reference
-gateway.
+endpoint, with **Echo Gate** (`http://localhost:8000`) as the current
+reference gateway.
 
 **Status: M0–M6 shipped** — config, tool system, gateway client, LLM client,
-agent loop, run tracing, the full nine-tool Echo Ops read-only diagnostics
+agent loop, run tracing, the full nine-tool read-only gateway diagnostics
 catalog, the Gmail assistant (triage, labeling, rollback, daemon), evaluations,
-and the embedded Studio control plane are all in the tree. Outstanding: the
-deferred M5 gateway v2 mutating tools. See [ROADMAP.md](./ROADMAP.md) for milestone status and
+and the embedded Studio control plane are all in the tree. See
+[ROADMAP.md](./ROADMAP.md) for milestone status and
 [docs/limitations.md](./docs/limitations.md) for known boundaries.
 
 ## What it gives you
@@ -19,16 +19,19 @@ Three layers plus an entry point:
 | Layer | Verb | Owns |
 | --- | --- | --- |
 | **Agent** (definition) | Create | Identity, instructions/objectives, model + generation settings, tool declarations & permissions, memory/knowledge config, reusable definitions |
-| **AgentRuntime** | Execute | Reasoning/action loop, LLM requests through Echo Gate, tool execution & result handling, context assembly, stop conditions / iteration limits / timeouts |
+| **AgentRuntime** | Execute | Reasoning/action loop, LLM requests through the configured gateway, tool execution & result handling, context assembly, stop conditions / iteration limits / timeouts |
 | **AgentHarness** | Control | Tool permission enforcement, budgets, tracing/events/audit logs, retries & failure handling, fixtures, evaluations, reproducibility |
 | **AgentRunner** | — | Public entry point that brings them together |
 
 Guiding principles:
 
-- **Harness first, agents second.** The runtime is provider-agnostic; Echo Gate
-  is just the first target, with its niceties (`cache_info`, `service_name`)
-  isolated in an adapter layer.
-- **Read-only before mutating.** Echo Ops is strictly read-only. The Gmail
+- **Harness first, agents second.** The runtime is provider-agnostic; the
+  configured gateway's specifics (`cache_info`, `service_name`, exact hashes)
+  live in an adapter layer (`src/core/gateway/`, `src/tools/gateway/`, and the
+  agent wiring in `src/agents/gmail-assistant/agent.ts`). Echo Gate is the
+  current first target.
+- **Read-only before mutating.** The gateway diagnostics catalog is strictly
+  read-only. The Gmail
   assistant's mutating tools (`create_label`, `apply_label`, `mark_email_read`,
   `mark_email_unread`) declare `mutating: true` and run behind an approval gate
   and a per-run mutation budget.
@@ -41,10 +44,10 @@ Guiding principles:
 - **Never-throwing tool execution:** Bounded tool execution returning structured `ToolOutcome` objects without throwing.
 - **OpenAI-compatible LLM client:** Chat completion transport with effective-model read-back, request ID minting (`af-<uuid>`), and gateway metadata capture.
 - **Agent reasoning loop:** Multi-turn tool execution loop with priority stop conditions (final answer, abort, token budget, max steps).
-- **Gateway client transport:** HTTP transport adapter for Echo Gate with API key injection, `Retry-After` extraction for callers, and a typed error taxonomy.
+- **Gateway client transport:** HTTP transport adapter for the configured gateway with API key injection, `Retry-After` extraction for callers, and a typed error taxonomy. Currently wired to Echo Gate.
 - **Environment configuration validation:** Strict Zod schema validating and aggregating environment configuration.
 - **Run tracing and cost accounting:** JSONL run records capturing per-step latency, token usage, `cache_info`, and estimated cost.
-- **Gateway diagnostics toolset:** Read-only Echo Ops tools over gateway traces, analytics dashboards, latency reports, LLM usage/spend rows, and cache-retrieval/rerank diagnostics.
+- **Gateway diagnostics toolset:** Read-only tools over gateway traces, analytics dashboards, latency reports, LLM usage/spend rows, and cache-retrieval/rerank diagnostics.
 - **Gmail assistant agent:** Batch triage workflow with deterministic safety policy, label management, and rollback.
 - **Mutating-tool approval gates:** `ToolApprovalHandler` review plus per-run mutation budgets for write-capable tools.
 - **Embedded Studio control plane:** Local web dashboard for triage runs, approval review, scheduling, and trace inspection, with opt-in shared-token authentication (`STUDIO_AUTH_TOKEN`).
@@ -71,16 +74,15 @@ reference: [CONFIGURATION.md](./CONFIGURATION.md).
 ```
 src/
   core/            provider-agnostic runtime (types, config, loop, tools, errors)
-    gateway/       typed HTTP client (transport adapter)
+    gateway/       typed HTTP client (transport adapter for the configured gateway)
     tools/         registry + executor (approval gates, mutation budget)
     tracing/       run records, AgentEvent stream, correlation, cost estimation
     llm-client.ts  OpenAI-compatible chat client
     agent-loop.ts  the tool-calling loop
   agents/
-    echo-ops/      read-only gateway diagnostics agent
     gmail-assistant/ triage workflow, policy, labels, rollback, daemon, storage
   tools/
-    gateway/       Echo Ops toolset (health, traces, analytics, retrieval)
+    gateway/       diagnostics catalog for the configured gateway (health, traces, analytics, retrieval)
     gmail/         Gmail API client + read/mutating tools
   server/          embedded Studio control plane + dashboard
   evals/           classification and trajectory evaluation harness

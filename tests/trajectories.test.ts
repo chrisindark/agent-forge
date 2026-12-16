@@ -8,8 +8,8 @@ import type { TrajectoryFixture } from "../src/evals/index.js";
 
 describe("Milestone 4 — Trajectory Assertions & Replay Runner", () => {
   describe("Pre-recorded Trajectory Fixtures", () => {
-    it("successfully runs and asserts echo-ops-health-and-slowest-trace", async () => {
-      const fixture = TRAJECTORY_FIXTURES.find((f) => f.id === "echo-ops-health-and-slowest-trace");
+    it("successfully runs and asserts gateway-health-and-slowest-trace", async () => {
+      const fixture = TRAJECTORY_FIXTURES.find((f) => f.id === "gateway-health-and-slowest-trace");
       expect(fixture).toBeDefined();
 
       const result = await runTrajectoryFixture(fixture!);
@@ -25,8 +25,8 @@ describe("Milestone 4 — Trajectory Assertions & Replay Runner", () => {
       expect(result.argumentErrors).toEqual([]);
     });
 
-    it("successfully runs and asserts echo-ops-cache-latency-analytics", async () => {
-      const fixture = TRAJECTORY_FIXTURES.find((f) => f.id === "echo-ops-cache-latency-analytics");
+    it("successfully runs and asserts gateway-cache-latency-analytics", async () => {
+      const fixture = TRAJECTORY_FIXTURES.find((f) => f.id === "gateway-cache-latency-analytics");
       expect(fixture).toBeDefined();
 
       const result = await runTrajectoryFixture(fixture!);
@@ -55,8 +55,8 @@ describe("Milestone 4 — Trajectory Assertions & Replay Runner", () => {
       expect(result.contentMatched).toBe(true);
     });
 
-    it("successfully runs and asserts echo-ops-self-correction-recovery", async () => {
-      const fixture = TRAJECTORY_FIXTURES.find((f) => f.id === "echo-ops-self-correction-recovery");
+    it("successfully runs and asserts gateway-self-correction-recovery", async () => {
+      const fixture = TRAJECTORY_FIXTURES.find((f) => f.id === "gateway-self-correction-recovery");
       expect(fixture).toBeDefined();
 
       const result = await runTrajectoryFixture(fixture!);
@@ -90,7 +90,7 @@ describe("Milestone 4 — Trajectory Assertions & Replay Runner", () => {
         id: "test-tool-mismatch",
         name: "Test tool sequence mismatch",
         description: "Asserts that unexpected tool sequence fails",
-        agent: "echo-ops",
+        agent: "gateway",
         userPrompt: "Health check",
         turns: [
           {
@@ -133,7 +133,7 @@ describe("Milestone 4 — Trajectory Assertions & Replay Runner", () => {
         id: "test-arg-failure",
         name: "Test argument assertion failure",
         description: "Asserts that invalid tool argument triggers a failure",
-        agent: "echo-ops",
+        agent: "gateway",
         userPrompt: "Cache check",
         turns: [
           {
@@ -189,7 +189,7 @@ describe("Milestone 4 — Trajectory Assertions & Replay Runner", () => {
         id: "test-step-bounds",
         name: "Test step bounds",
         description: "Asserts maxSteps bound breach",
-        agent: "echo-ops",
+        agent: "gateway",
         userPrompt: "Health check",
         turns: [
           {
@@ -233,7 +233,7 @@ describe("Milestone 4 — Trajectory Assertions & Replay Runner", () => {
         id: "test-termination-mismatch",
         name: "Test termination reason mismatch",
         description: "Asserts non-matching terminationReason is captured",
-        agent: "echo-ops",
+        agent: "gateway",
         userPrompt: "Health check",
         turns: [
           {
@@ -283,7 +283,7 @@ describe("Milestone 4 — Trajectory Assertions & Replay Runner", () => {
         id: "test-content-pattern",
         name: "Test content pattern mismatch",
         description: "Asserts missing required content substring fails assertion",
-        agent: "echo-ops",
+        agent: "gateway",
         userPrompt: "Health check",
         turns: [
           {

@@ -69,8 +69,8 @@ is server-side, so plan accordingly.
 
 Tools: plain `ToolDef` objects registered on any `ToolRegistry` — see
 [CONTRIBUTING.md](../CONTRIBUTING.md) ("Adding a tool"). Second agent: copy
-`agents/echo-ops/` — a system prompt, a tool list, and wiring; the runtime
-takes nothing more (SPEC §16.6). Mutating tools set `mutating: true` and run
+`agents/gmail-assistant/` — a system prompt, a tool list, and wiring; the
+ runtime takes nothing more (SPEC §16.6). Mutating tools set `mutating: true` and run
 behind the shipped `ToolApprovalHandler` gate plus a mutation budget.
 
 ## Is the tool interface compatible with MCP later?
@@ -88,7 +88,7 @@ still belongs to the gateway's usage APIs
 
 ## What do the tests check without a gateway?
 
-223 hermetic tests across 18 files: config validation/aggregation, registry →
+302 hermetic tests across 22 files: config validation/aggregation, registry →
 OpenAI schema derivation, executor failure modes (never-throw contract), health
 fan-out/degraded aggregation, LLM wire normalization (effective model,
 `cache_info`, `reasoning_content` drop, request-ID minting), loop stop

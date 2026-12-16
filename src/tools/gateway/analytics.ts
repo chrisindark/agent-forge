@@ -1,7 +1,9 @@
 /**
- * Echo Gate analytics tools (M2): cache_dashboard, latency_report, list_usage.
+ * Gateway analytics tools (M2): cache_dashboard, latency_report, list_usage.
  *
  * Read-only wrappers over `/api/v1/analytics/...` and `/api/v1/llm-usage/`.
+ *
+ * Initially built against Echo Gate's analytics endpoints as the first target.
  */
 import { z } from "zod";
 import type { ToolContext, ToolDef } from "../../core/types.js";
@@ -40,7 +42,7 @@ export function createCacheDashboardTool(client: GatewayClient): ToolDef<CacheDa
   return {
     name: "cache_dashboard",
     description:
-      "Fetch Echo Gate's cache performance dashboard (KPIs + cache performance: hit rate, " +
+      "Fetch the configured gateway's cache performance dashboard (KPIs + cache performance: hit rate, " +
       "rough savings) for the given time range. Read-only.",
     schema: CacheDashboardArgs,
     handler: async (args: CacheDashboardArgs, ctx: ToolContext) => {
@@ -65,7 +67,7 @@ export function createLatencyReportTool(client: GatewayClient): ToolDef<LatencyR
   return {
     name: "latency_report",
     description:
-      "Fetch Echo Gate's latency distribution report per time range (where time went across requests). " +
+      "Fetch the configured gateway's latency distribution report per time range (where time went across requests). " +
       "Read-only.",
     schema: LatencyReportArgs,
     handler: async (args: LatencyReportArgs, ctx: ToolContext) => {
@@ -102,7 +104,7 @@ export function createListUsageTool(client: GatewayClient): ToolDef<ListUsageArg
   return {
     name: "list_usage",
     description:
-      "List Echo Gate LLM usage/spend rows (one per billed call: model, tokens, cost, timestamp) for a " +
+      "List the configured gateway's LLM usage/spend rows (one per billed call: model, tokens, cost, timestamp) for a " +
       "start/end window. This is the historical usage record; for aggregates use cache_dashboard. Read-only.",
     schema: ListUsageArgs,
     handler: async (args: ListUsageArgs, ctx: ToolContext) => {
