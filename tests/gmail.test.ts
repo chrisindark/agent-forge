@@ -584,7 +584,7 @@ describe("list_labels tool", () => {
 });
 
 describe("create_label tool", () => {
-  it("has mutating: true flag and creates label via ToolExecutor", async () => {
+  it("has mutating: true flag and creates label via ToolExecutor (explicit approval)", async () => {
     const fetchImpl = vi.fn(async () =>
       jsonResponse(200, {
         id: "Label_new",
@@ -598,7 +598,10 @@ describe("create_label tool", () => {
     expect(tool.mutating).toBe(true);
 
     const registry = new ToolRegistry().register(tool);
-    const executor = new ToolExecutor(registry);
+    const executor = new ToolExecutor(registry, {
+      mutationBudget: 1,
+      approvalHandler: async () => true,
+    });
 
     const outcome = await executor.run(
       {
@@ -623,7 +626,10 @@ describe("create_label tool", () => {
   it("rejects empty name with invalid_arguments", async () => {
     const client = new GmailClient({ accessToken: "tok" });
     const registry = new ToolRegistry().register(createCreateLabelTool(client));
-    const executor = new ToolExecutor(registry);
+    const executor = new ToolExecutor(registry, {
+      mutationBudget: 1,
+      approvalHandler: async () => true,
+    });
 
     const outcome = await executor.run(
       {
@@ -657,7 +663,10 @@ describe("apply_label tool", () => {
     expect(tool.mutating).toBe(true);
 
     const registry = new ToolRegistry().register(tool);
-    const executor = new ToolExecutor(registry);
+    const executor = new ToolExecutor(registry, {
+      mutationBudget: 1,
+      approvalHandler: async () => true,
+    });
 
     const outcome = await executor.run(
       {
@@ -686,7 +695,10 @@ describe("apply_label tool", () => {
   it("rejects missing messageId with invalid_arguments", async () => {
     const client = new GmailClient({ accessToken: "tok" });
     const registry = new ToolRegistry().register(createApplyLabelTool(client));
-    const executor = new ToolExecutor(registry);
+    const executor = new ToolExecutor(registry, {
+      mutationBudget: 1,
+      approvalHandler: async () => true,
+    });
 
     const outcome = await executor.run(
       {
@@ -719,8 +731,12 @@ describe("Gmail Read Status Tools (Phase 8B)", () => {
 
     const client = new GmailClient({ accessToken: "tok", fetchImpl });
     const tool = createMarkEmailReadTool(client);
+    expect(tool.mutating).toBe(true);
     const registry = new ToolRegistry().register(tool);
-    const executor = new ToolExecutor(registry);
+    const executor = new ToolExecutor(registry, {
+      mutationBudget: 1,
+      approvalHandler: async () => true,
+    });
 
     const outcome = await executor.run(
       {
@@ -755,8 +771,12 @@ describe("Gmail Read Status Tools (Phase 8B)", () => {
 
     const client = new GmailClient({ accessToken: "tok", fetchImpl });
     const tool = createMarkEmailUnreadTool(client);
+    expect(tool.mutating).toBe(true);
     const registry = new ToolRegistry().register(tool);
-    const executor = new ToolExecutor(registry);
+    const executor = new ToolExecutor(registry, {
+      mutationBudget: 1,
+      approvalHandler: async () => true,
+    });
 
     const outcome = await executor.run(
       {

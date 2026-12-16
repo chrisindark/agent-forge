@@ -11,7 +11,13 @@ import { LlmClient } from "../../core/llm-client.js";
 import { EventPublisher } from "../../core/tracing/events.js";
 import { ToolExecutor } from "../../core/tools/executor.js";
 import { ToolRegistry } from "../../core/tools/registry.js";
-import { type AgentResult, type RunEvent, type TokenUsage, emptyUsage } from "../../core/types.js";
+import {
+  type AgentResult,
+  type RunEvent,
+  type TokenUsage,
+  type ToolApprovalHandler,
+  emptyUsage,
+} from "../../core/types.js";
 import { GmailClient } from "../../tools/gmail/gmail-client.js";
 import {
   GMAIL_ASSISTANT_SYSTEM_PROMPT,
@@ -56,6 +62,18 @@ export interface CreateGmailAssistantOptions {
   gmailRefreshToken?: string;
   /** Injectable fetch for tests. */
   fetchImpl?: typeof fetch;
+  /**
+   * Approval gate for mutating tool calls. Default: deny-all (fail closed).
+   * Pass an explicit handler only when a human/operator has approved the action.
+   */
+  approvalHandler?: ToolApprovalHandler;
+  /** Max mutating tool calls per run. Default: 0 (read-only / no mutations). */
+  mutationBudget?: number;
+  /**
+   * Allow mutating Gmail tools in free-form run(). Default: false.
+   * When false, run() exposes only read-only tools.
+   */
+  allowMutatingToolsInRun?: boolean;
 }
 
 export interface GmailClassificationResult {
@@ -67,13 +85,20 @@ export interface GmailClassificationResult {
   error?: string;
 }
 
+export interface GmailRunAgentOptions {
+  signal?: AbortSignal;
+  onEvent?: (event: RunEvent) => void;
+  approvalHandler?: ToolApprovalHandler;
+  mutationBudget?: number;
+  failFastOnMutationViolation?: boolean;
+}
+
 export interface GmailAssistantAgent {
   systemPrompt: string;
   registry: ToolRegistry;
-  run(
-    message: string,
-    opts?: { signal?: AbortSignal; onEvent?: (event: RunEvent) => void },
-  ): Promise<AgentResult>;
+  /** Read-only registry used by run() unless mutating tools are explicitly enabled. */
+  readOnlyRegistry: ToolRegistry;
+  run(message: string, opts?: GmailRunAgentOptions): Promise<AgentResult>;
   classify(
     threads: ThreadInputForClassification[],
     opts?: GmailRunOptions,
@@ -105,6 +130,8 @@ export interface GmailAssistantAgent {
   createDaemon(options?: DaemonOptions): DaemonRunner;
 }
 
+const DENY_ALL_MUTATIONS: ToolApprovalHandler = () => false;
+
 export function createGmailAssistantAgent(opts: CreateGmailAssistantOptions): GmailAssistantAgent {
   const { config } = opts;
 
@@ -119,11 +146,25 @@ export function createGmailAssistantAgent(opts: CreateGmailAssistantOptions): Gm
       timeoutMs: config.TOOL_TIMEOUT_MS,
     });
 
+  const allTools = createGmailAssistantTools(gmailClient);
+  const readOnlyTools = allTools.filter((tool) => !tool.mutating);
+
   const registry = new ToolRegistry();
-  for (const tool of createGmailAssistantTools(gmailClient)) {
-    registry.register(tool);
-  }
-  const executor = new ToolExecutor(registry, config.TOOL_TIMEOUT_MS);
+  for (const tool of allTools) registry.register(tool);
+
+  const readOnlyRegistry = new ToolRegistry();
+  for (const tool of readOnlyTools) readOnlyRegistry.register(tool);
+
+  const defaultApprovalHandler = opts.approvalHandler ?? DENY_ALL_MUTATIONS;
+  const defaultMutationBudget = opts.mutationBudget ?? 0;
+  const allowMutatingToolsInRun = opts.allowMutatingToolsInRun ?? false;
+
+  const createExecutor = (activeRegistry: ToolRegistry): ToolExecutor =>
+    new ToolExecutor(activeRegistry, {
+      defaultTimeoutMs: config.TOOL_TIMEOUT_MS,
+      mutationBudget: defaultMutationBudget,
+      approvalHandler: defaultApprovalHandler,
+    });
 
   const llm = new LlmClient({
     baseUrl: config.GATEWAY_URL,
@@ -135,11 +176,13 @@ export function createGmailAssistantAgent(opts: CreateGmailAssistantOptions): Gm
   const agent: GmailAssistantAgent = {
     systemPrompt: GMAIL_ASSISTANT_SYSTEM_PROMPT,
     registry,
-    run: (message, runOpts) =>
-      runAgent(message, {
+    readOnlyRegistry,
+    run: (message, runOpts) => {
+      const activeRegistry = allowMutatingToolsInRun ? registry : readOnlyRegistry;
+      return runAgent(message, {
         llm,
-        registry,
-        executor,
+        registry: activeRegistry,
+        executor: createExecutor(activeRegistry),
         systemPrompt: GMAIL_ASSISTANT_SYSTEM_PROMPT,
         model: config.AGENT_MODEL,
         temperature: config.TEMPERATURE,
@@ -149,7 +192,11 @@ export function createGmailAssistantAgent(opts: CreateGmailAssistantOptions): Gm
         sessionId: config.AGENT_SESSION_ID || undefined,
         signal: runOpts?.signal,
         onEvent: runOpts?.onEvent,
-      }),
+        mutationBudget: runOpts?.mutationBudget ?? defaultMutationBudget,
+        approvalHandler: runOpts?.approvalHandler ?? defaultApprovalHandler,
+        failFastOnMutationViolation: runOpts?.failFastOnMutationViolation,
+      });
+    },
     classify: async (threads, runOpts) => {
       if (threads.length === 0) {
         return {
@@ -174,8 +221,8 @@ export function createGmailAssistantAgent(opts: CreateGmailAssistantOptions): Gm
       const prompt = buildEmailClassificationPrompt(threads);
       const res = await runAgent(prompt, {
         llm,
-        registry,
-        executor,
+        registry: readOnlyRegistry,
+        executor: createExecutor(readOnlyRegistry),
         systemPrompt: GMAIL_ASSISTANT_SYSTEM_PROMPT,
         model: config.AGENT_MODEL,
         temperature: config.TEMPERATURE,
@@ -189,6 +236,9 @@ export function createGmailAssistantAgent(opts: CreateGmailAssistantOptions): Gm
           runOpts?.onEvent?.(event);
           publisher.forwardRunEvent(event);
         },
+        mutationBudget: runOpts?.mutationBudget ?? 0,
+        approvalHandler: runOpts?.approvalHandler ?? DENY_ALL_MUTATIONS,
+        failFastOnMutationViolation: runOpts?.failFastOnMutationViolation ?? false,
       });
 
       if (!res.ok || !res.content) {

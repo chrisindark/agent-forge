@@ -49,6 +49,7 @@ describe("Gmail Assistant DaemonRunner (Phase 8B)", () => {
     mockAgent = {
       systemPrompt: "test",
       registry: {} as any,
+      readOnlyRegistry: {} as any,
       run: vi.fn() as any,
       classify: vi.fn() as any,
       processBatch: vi.fn() as any,
