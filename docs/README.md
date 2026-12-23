@@ -1,42 +1,26 @@
-# Agent Forge Documentation Map
+# Documentation
 
-This directory is the comprehensive documentation suite for Agent Forge. The root [`README.md`](../README.md) provides a high-level overview and quickstart; the documents below provide deep dives into architecture, contracts, configuration, and runtime mechanics.
+Use this as the map for the docs set.
 
-## 🌟 Start Here
+## Start here
 
-| Document | Purpose |
-| :--- | :--- |
-| **[Product Roadmap (`ROADMAP.md`)](../ROADMAP.md)** | Single source of truth: shipped milestones, active priorities, and Android/iOS/public-release phases. |
-| **[Limitations & Known Boundaries](./limitations.md)** | Anti-hallucination reference: intentional architectural boundaries, deferred capabilities, and known gaps. |
-| **[Visual Architecture Guide](./visual-architecture-guide.md)** | Visual diagrams, flowcharts, and component interactions across the agent harness. |
-| **[Getting Started](./getting-started.md)** | Step-by-step setup guide: environment configuration, dependency installation, and first agent execution. |
-| **[Concepts & Core Model](./concepts.md)** | Fundamental models: agents, runtimes, harnesses, tool schemas, token budgets, and loop termination rules. |
+- [../README.md](../README.md) — project overview and quickstart
+- [getting-started.md](./getting-started.md) — setup and smoke test
+- [../CONFIGURATION.md](../CONFIGURATION.md) — env vars and defaults
+- [../ARCHITECTURE.md](../ARCHITECTURE.md) — system shape
+- [manual-triage-e2e.md](./manual-triage-e2e.md) — local Gmail triage flow
+- [evals/README.md](./evals/README.md) — model eval runbook
 
----
+## Reference
 
-## 🏛️ Architecture & Specifications
+- [../API_REFERENCE.md](../API_REFERENCE.md) — public exports
+- [../SECURITY.md](../SECURITY.md) — security model
+- [limitations.md](./limitations.md) — known gaps / non-goals
+- [troubleshooting.md](./troubleshooting.md) — common failures
+- [faq.md](./faq.md) — quick answers
 
-| Document | Purpose |
-| :--- | :--- |
-| **[ARCHITECTURE.md](./ARCHITECTURE.md)** | System layers, module responsibilities, identifier model, state machine, and invariants. |
-| **[API_REFERENCE.md](./API_REFERENCE.md)** | Complete public API reference for symbols exported from `src/index.ts`. |
-| **[CONFIGURATION.md](./CONFIGURATION.md)** | Environment variables, defaults, schema validation with Zod, and precedence rules. |
-| **[DEVELOPMENT.md](./DEVELOPMENT.md)** | Local development workflows, testing guidelines, strict ESM conventions, and build scripts. |
-| **[ROADMAP.md](../ROADMAP.md)** | Canonical roadmap/priorities (root file). |
-| **[Architecture Decision Records (ADRs)](./adr/README.md)** | Records of architectural decisions (ADR 0001–0004). |
+## Design notes / history
 
----
-
-## 🛡️ Operations, Reliability & Security
-
-| Document | Purpose |
-| :--- | :--- |
-| **[SECURITY.md](../SECURITY.md)** | Secret management, trust boundaries, tenant isolation, and approval gates. |
-| **[Authentication & Identity](./authentication.md)** | API keys, tenant scoping, PostgreSQL RLS interaction, and header management. |
-| **[Caching Mechanics](./caching.md)** | Exact and semantic caching via Echo Gate, cache metadata capture, and tool turn bypass rules. |
-| **[Token Accounting](./token-accounting.md)** | Token tracking, budget enforcement, and reasoning token caveats. |
-| **[Rate Limiting & Quotas](./rate-limiting.md)** | Handling 429 status codes, Retry-After backoff, and execution timeouts. |
-| **[Analytics & Tracing](./analytics.md)** | Request-ID tracking, run records, cost accounting, and gateway telemetry. |
-| **[Deployment Guide](./deployment.md)** | Production deployment requirements, runtime prerequisites, and artifact packaging. |
-| **[Troubleshooting Runbook](./troubleshooting.md)** | Error taxonomy, recovery procedures, and common failure modes. |
-| **[FAQ](./faq.md)** | Answers to frequent design and implementation questions. |
+- [../ROADMAP.md](../ROADMAP.md) — roadmap
+- [../GMAIL_ASSISTANT_AGENT_ROADMAP.md](../GMAIL_ASSISTANT_AGENT_ROADMAP.md) — Gmail assistant phase history
+- [adr/](./adr/) — architecture decisions

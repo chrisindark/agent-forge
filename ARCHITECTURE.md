@@ -45,23 +45,17 @@ src/
     tools/
       registry.ts           ToolRegistry — accumulate ToolDefs, emit OpenAI tools[]
       executor.ts           ToolExecutor — validate args (zod), timeout, structured outcomes
-    gateway/
-      gateway-client.ts     GatewayClient — typed HTTP transport (auth header, timeouts, health)
   agents/gmail-assistant/
     prompt.ts               GMAIL_ASSISTANT_SYSTEM_PROMPT (triage rules, untrusted-inbox rules)
     tools.ts                createGmailAssistantTools() — binds the Gmail tool catalog
     agent.ts                createGmailAssistantAgent() — config → clients → registry → runAgent
-  tools/gateway/
-    index.ts                createGatewayDiagnosticTools() — the nine read-only tools
-    health.ts               gateway_health tool
-    traces.ts               list_traces / get_trace / get_trace_by_hash
-    analytics.ts            cache_dashboard / latency_report / list_usage
-    retrieval.ts            recall_diagnostics / rerank_check
+  tools/gmail/
+    index.ts                Gmail read + mutating tools (search, list, get, labels, read status)
 ```
 
 Dependency direction (enforced by convention and the layer comment in
-`types.ts`): `core/` must never import from `agents/` or `tools/gateway/`, and
-core types must never gain gateway-shaped fields. Gateway-specific inputs
+`types.ts`): `core/` must never import from `agents/` or `tools/`, and core
+types must never gain provider/gateway-shaped fields. Provider-specific inputs
 (`service_name`, `session_id`) enter as `extraBody`/options in the wiring layer
 (`agents/gmail-assistant/agent.ts`), keeping the runtime target-agnostic.
 
@@ -78,13 +72,13 @@ Constants the rest of this document assumes (originally SPEC §4):
 | Gateway base URL       | `http://localhost:8000` (configurable)       |
 | Core framework         | Plain TypeScript; NestJS reserved for a later control plane ([ADR 0004](./docs/adr/0004-plain-ts-core-nestjs-deferred.md)) |
 
-## First target: Echo Gate
+## First target: a compatible gateway
 
 The current reference gateway is an OpenAI-compatible LLM gateway with
 multi-provider routing, Redis + Qdrant caching, Postgres tracing/usage (RLS per
 tenant), Celery background jobs, and a usage/quota layer. The harness targets
 **a configured gateway**, and the adapter layer below isolates whatever gateway
-is in use; Echo Gate is the current first target.
+is in use; a compatible gateway is the current first target.
 
 **Capabilities the harness relies on from the current reference gateway**
 (originally SPEC §2.1):
@@ -226,7 +220,7 @@ sections now lives:
 | SPEC § | Now lives in |
 | --- | --- |
 | §1 Purpose & principles | [README](./README.md) (principles) |
-| §2 Current gateway capabilities & constraints | This file — *First target: Echo Gate* + topical docs |
+| §2 Current gateway capabilities & constraints | This file — *First target: a compatible gateway* + topical docs |
 | §3 Agent design rationale | This file — *Agents* |
 | §4 Locked decisions | This file — *Locked decisions* |
 | §5 Architecture | This file (layer model, module map) |

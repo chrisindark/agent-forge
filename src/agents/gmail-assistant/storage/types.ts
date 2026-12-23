@@ -164,5 +164,16 @@ export interface TriageStore {
     runId: string,
     options?: ListEventsOptions,
   ): Promise<AgentEvent[]> | AgentEvent[];
+  /**
+   * Retention: deletes completed run summary rows older than the cutoff for
+   * one tenant and returns the number removed.
+   */
+  pruneRuns?(tenantId: string, olderThanIso: string): Promise<number> | number;
+  /**
+   * Permanently deletes all stored data for a tenant (records, checkpoints,
+   * runs, events; for SQLite also the tenant database files). Used by the
+   * disconnect/purge flow.
+   */
+  dropTenant?(tenantId: string): Promise<void> | void;
   close(): Promise<void> | void;
 }

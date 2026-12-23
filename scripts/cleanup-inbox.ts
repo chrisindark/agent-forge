@@ -509,6 +509,7 @@ async function run(opts: CliOptions): Promise<void> {
     const previewCount = Math.min(report.records.length, 5);
     for (let i = 0; i < previewCount; i++) {
       const rec = report.records[i];
+      if (!rec) continue;
       console.log(
         `[${i + 1}] MESSAGE ID: ${rec.messageId} | From: ${rec.from?.slice(0, 30)} | ` +
           `Subject: "${rec.subject?.slice(0, 35)}"`,

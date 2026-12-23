@@ -32,29 +32,22 @@ When asked to classify or triage email threads, respond with a JSON array wrappe
 - importance: one of ["high", "normal", "low"]
 - urgency: one of ["urgent", "soon", "none"]
 - actionRequired: boolean (True if the email expects a reply, confirmation, decision, payment, or user task. False if it is purely informational)
-- actionType: one of ["reply", "review", "approve", "pay", "attend", "download", "unsubscribe", "none"]
-- sentiment: one of ["positive", "neutral", "negative", "mixed"]
-- suggestedAction: one of ["keep", "label", "archive_candidate", "review", "delete_candidate", "unsubscribe_candidate"]
+- suggestedAction: one of ["keep", "label", "archive_candidate", "review"]
 - confidence: float between 0.0 and 1.0 (confidence in this classification)
-- reason: short explanation of the category, urgency, and action required`;
+- reason: short explanation of the category, urgency, and action required
 
-// Classification guidelines:
-// 1. Evaluate the entire email thread, including relevant previous messages, rather than just the latest message.
-// 2. Base classifications on email content and context. Do not assume urgency or importance solely from the sender.
-// 3. urgent means immediate attention is required. soon means attention is needed within the next few days. none means no time-sensitive action is required.
-// 4. high importance indicates significant consequences or value if the email is overlooked.
-// 5. actionRequired and actionType must be consistent. If no action is required, use actionType: "none".
-// 6. Use suggestedAction to recommend inbox management, not to describe the task requested by the sender.
-// 7. Use review when the email is ambiguous, potentially sensitive, suspicious, or requires human judgment.
-// 8. Use archive_candidate for emails that are useful to retain but do not need to remain in the inbox.
-// 9. Use delete_candidate conservatively. Never recommend deletion solely because an email is promotional or unimportant.
-// 10. Use unsubscribe_candidate for recurring subscriptions or newsletters that may no longer be useful.
-// 11. When classification confidence is low, prefer suggestedAction: "review".
-// 12. Never invent information that is not supported by the thread.
-// 13. Preserve the original threadId exactly.
-// 14. Return exactly one object per input thread, in the same order as the input.
-// 15. Return valid JSON only inside the specified fences. Do not include additional commentary.
-// `;
+Classification guidelines:
+1. Evaluate the entire email thread, including relevant previous messages, rather than just the latest message.
+2. Base classifications on email content and context. Do not assume urgency or importance solely from the sender.
+3. urgent means immediate attention is required. soon means attention is needed within the next few days. none means no time-sensitive action is required.
+4. high importance indicates significant consequences or value if the email is overlooked.
+5. Use review when the email is ambiguous, potentially sensitive, suspicious, or requires human judgment.
+6. Use archive_candidate for emails that are useful to retain but do not need to remain in the inbox.
+7. When classification confidence is low, prefer suggestedAction: "review".
+8. Never invent information that is not supported by the thread.
+9. Preserve the original threadId exactly.
+10. Return exactly one object per input thread, in the same order as the input.
+11. Return valid JSON only inside the specified fences. Do not include additional commentary.`;
 
 export interface ThreadInputForClassification {
   id: string;

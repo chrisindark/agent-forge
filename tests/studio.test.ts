@@ -1,30 +1,38 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { request } from "node:http";
+import { join, resolve } from "node:path";
+import { request, type IncomingMessage } from "node:http";
 import { StudioServer } from "../src/server/studio-server.js";
 import { loadConfig } from "../src/core/config.js";
 import { EventPublisher } from "../src/core/tracing/events.js";
 import { SqliteTriageStore } from "../src/agents/gmail-assistant/storage/sqlite-store.js";
+import { GmailAccountStore } from "../src/tools/gmail/account-store.js";
 
 describe("Milestone 6 (M6) — Studio Server & Control Plane", () => {
   let server: StudioServer;
   let serverUrl: string;
+  let dataDir: string;
 
   beforeAll(async () => {
+    dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-m6-"));
     // Start on a dynamic ephemeral port with hermetic test config
     const testConfig = loadConfig({
-      GATEWAY_API_KEY: "test-gateway-key",
       GATEWAY_URL: "http://localhost:8000",
     });
-    server = new StudioServer({ port: 3829, config: testConfig });
+    server = new StudioServer({
+      port: 3829,
+      config: testConfig,
+      dataDir,
+      retentionIntervalMs: 0,
+    });
     const info = await server.start();
     serverUrl = info.url;
   });
 
   afterAll(async () => {
     await server.stop();
+    rmSync(dataDir, { recursive: true, force: true });
   });
 
   it("serves the embedded HTML dashboard at GET /", async () => {
@@ -122,6 +130,23 @@ describe("Milestone 6 (M6) — Studio Server & Control Plane", () => {
     expect(typeof data.total).toBe("number");
     expect(data.limit).toBe(5);
     expect(data.offset).toBe(0);
+  });
+
+  it("rejects path traversal tenant identifiers with 400", async () => {
+    const res = await fetch(
+      `${serverUrl}/api/triage/records?tenant=${encodeURIComponent("../escape")}`,
+    );
+    expect(res.status).toBe(400);
+    const data = (await res.json()) as any;
+    expect(data.error).toContain("Invalid tenant identifier");
+
+    const statsRes = await fetch(`${serverUrl}/api/triage/stats?tenant=..%2Fescape`);
+    expect(statsRes.status).toBe(400);
+
+    const eventsRes = await fetch(
+      `${serverUrl}/api/triage/runs/some-run/events?tenant=${encodeURIComponent("../../x")}`,
+    );
+    expect(eventsRes.status).toBe(400);
   });
 
   it("returns triage distribution stats at GET /api/triage/stats", async () => {
@@ -252,7 +277,6 @@ describe("Slice 5 — Studio event history & SSE stream", () => {
     // Hermetic: dedicated temp dataDir so tests never touch the real data DB
     dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-ev-"));
     const testConfig = loadConfig({
-      GATEWAY_API_KEY: "test-gateway-key",
       GATEWAY_URL: "http://localhost:8000",
     });
     server = new StudioServer({ port: 3831, config: testConfig, dataDir, ssePollMs: 20 });
@@ -547,7 +571,6 @@ describe("Studio request hardening", () => {
   beforeAll(async () => {
     dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-guard-"));
     const testConfig = loadConfig({
-      GATEWAY_API_KEY: "test-gateway-key",
       GATEWAY_URL: "http://localhost:8000",
     });
     server = new StudioServer({
@@ -649,7 +672,6 @@ describe("Studio access-token authentication", () => {
   beforeAll(async () => {
     dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-auth-"));
     const testConfig = loadConfig({
-      GATEWAY_API_KEY: "test-gateway-key",
       GATEWAY_URL: "http://localhost:8000",
       STUDIO_AUTH_TOKEN: TOKEN,
     });
@@ -744,7 +766,6 @@ describe("Multi-Account Gmail Support in StudioServer", () => {
     process.env.GMAIL_CLIENT_SECRET = "mock-client-secret";
 
     const testConfig = loadConfig({
-      GATEWAY_API_KEY: "test-gateway-key",
       GATEWAY_URL: "http://localhost:8000",
       GMAIL_ACCESS_TOKEN: "tok-personal",
       GMAIL_REFRESH_TOKEN: "ref-personal",
@@ -839,6 +860,7 @@ describe("Multi-Account Gmail Support in StudioServer", () => {
     expect(connectData.ok).toBe(true);
     const authUrl = new URL(connectData.authUrl);
     expect(authUrl.searchParams.get("prompt")).toContain("select_account");
+    expect(authUrl.searchParams.get("scope")).toBe("https://www.googleapis.com/auth/gmail.modify");
     const state = authUrl.searchParams.get("state")!;
 
     // 4. Simulate Google OAuth callback redirecting back to Studio
@@ -895,6 +917,191 @@ describe("Multi-Account Gmail Support in StudioServer", () => {
   });
 });
 
+describe("Gmail disconnect revokes tokens, purges tenant data, and audits (P0.3)", () => {
+  let server: StudioServer;
+  let serverUrl: string;
+  let dataDir: string;
+  const revokeBodies: string[] = [];
+
+  beforeAll(async () => {
+    dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-disconnect-"));
+
+    const accountStore = new GmailAccountStore({ baseDir: dataDir });
+    accountStore.upsertAccount(
+      {
+        id: "work",
+        label: "Work",
+        emailAddress: "work@example.com",
+        refreshToken: "ref-work-secret",
+        accessToken: "tok-work-secret",
+      },
+      true,
+    );
+    accountStore.upsertAccount(
+      {
+        id: "backup",
+        label: "Backup",
+        emailAddress: "backup@example.com",
+        refreshToken: "ref-backup-secret",
+        accessToken: "tok-backup-secret",
+      },
+      false,
+    );
+
+    const seedStore = new SqliteTriageStore({ baseDir: dataDir });
+    seedStore.init();
+    const now = new Date().toISOString();
+    for (const tenantId of ["work", "backup"]) {
+      seedStore.recordBatch([
+        {
+          tenantId,
+          messageId: `msg-${tenantId}`,
+          threadId: `th-${tenantId}`,
+          category: "work",
+          importance: "normal",
+          urgency: "none",
+          actionRequired: false,
+          confidence: 0.9,
+          labelsApplied: [],
+          retainedInInbox: true,
+          status: "dry_run",
+          processedAt: now,
+        },
+      ]);
+      seedStore.saveCheckpoint({
+        tenantId,
+        query: "label:INBOX",
+        totalProcessed: 1,
+        updatedAt: now,
+      });
+      seedStore.recordRun({
+        runId: `run-${tenantId}`,
+        tenantId,
+        command: "cleanupInbox",
+        dryRun: true,
+        allowArchiving: false,
+        totalScanned: 1,
+        totalProcessed: 1,
+        totalSkipped: 0,
+        status: "completed",
+        startedAt: now,
+      });
+      seedStore.appendEvents?.(tenantId, [
+        {
+          eventId: `run-${tenantId}:0`,
+          runId: `run-${tenantId}`,
+          seq: 0,
+          ts: now,
+          level: "info",
+          source: "gmail",
+          type: "run.started",
+          tenantId,
+          data: {},
+        },
+      ]);
+    }
+    seedStore.close();
+
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://oauth2.googleapis.com/revoke") {
+        const body = String(init?.body ?? "");
+        revokeBodies.push(body);
+        if (body.includes("ref-backup-secret")) {
+          return new Response("revocation unavailable", { status: 503 });
+        }
+        return new Response("", { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const config = loadConfig({ GATEWAY_URL: "http://localhost:8000" });
+    server = new StudioServer({ port: 0, config, dataDir, fetchImpl: mockFetch });
+    serverUrl = (await server.start()).url;
+  });
+
+  afterAll(async () => {
+    await server.stop();
+    const { rmSync } = await import("node:fs");
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it("revokes, deletes credentials, purges SQLite/checkpoints/events, and writes a redacted audit entry", async () => {
+    const before = await fetch(`${serverUrl}/api/triage/records?tenant=work`);
+    expect(before.status).toBe(200);
+    expect(((await before.json()) as any).records).toHaveLength(1);
+
+    const dbPaths = [
+      resolve(dataDir, "work", "triage.db"),
+      resolve(dataDir, "tenants", "work", "triage.db"),
+    ];
+    expect(dbPaths.some((p) => existsSync(p))).toBe(true);
+
+    const res = await fetch(`${serverUrl}/api/accounts/remove`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accountId: "work" }),
+    });
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as any;
+    expect(data.removed).toBe(true);
+    expect(data.revoked).toBe(true);
+    expect(data.purged).toBe(true);
+
+    expect(revokeBodies).toEqual(["token=ref-work-secret"]);
+    expect(dbPaths.every((p) => !existsSync(p))).toBe(true);
+
+    const accountsRaw = readFileSync(join(dataDir, "gmail-accounts.json"), "utf8");
+    expect(accountsRaw).not.toContain("ref-work-secret");
+    expect(accountsRaw).not.toContain("tok-work-secret");
+    expect(accountsRaw).not.toContain('"work"');
+
+    const auditRaw = readFileSync(join(dataDir, "audit.jsonl"), "utf8");
+    expect(auditRaw).not.toContain("ref-work-secret");
+    const entries = auditRaw
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as any);
+    const entry = entries.find((e) => e.action === "gmail_account.disconnect");
+    expect(entry).toBeDefined();
+    expect(entry.actor).toBe("local-admin");
+    expect(entry.accountId).toBe("work");
+    expect(entry.revoked).toBe(true);
+    expect(entry.purged).toBe(true);
+    expect(entry.result).toBe("ok");
+  });
+
+  it("still deletes and purges when remote revocation fails, recording the redacted failure", async () => {
+    const dbPath = resolve(dataDir, "backup", "triage.db");
+    expect(existsSync(dbPath)).toBe(true);
+
+    const res = await fetch(`${serverUrl}/api/accounts/remove`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accountId: "backup" }),
+    });
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as any;
+    expect(data.removed).toBe(true);
+    expect(data.revoked).toBe(false);
+    expect(data.revokeError).toMatch(/revocation unavailable/i);
+    expect(data.purged).toBe(true);
+    expect(existsSync(dbPath)).toBe(false);
+
+    const auditRaw = readFileSync(join(dataDir, "audit.jsonl"), "utf8");
+    expect(auditRaw).not.toContain("ref-backup-secret");
+    const entry = auditRaw
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as any)
+      .filter((e) => e.action === "gmail_account.disconnect")
+      .find((e) => e.accountId === "backup");
+    expect(entry).toBeDefined();
+    expect(entry.revoked).toBe(false);
+    expect(entry.purged).toBe(true);
+  });
+});
+
 describe("Studio approval executes through the ToolExecutor", () => {
   let server: StudioServer;
   let serverUrl: string;
@@ -904,6 +1111,7 @@ describe("Studio approval executes through the ToolExecutor", () => {
     messageId: string;
     body: { addLabelIds?: string[]; removeLabelIds?: string[] };
   }[] = [];
+  const createdLabels: { id: string; name: string; type: string }[] = [];
   let failModify = false;
 
   beforeAll(async () => {
@@ -920,10 +1128,29 @@ describe("Studio approval executes through the ToolExecutor", () => {
             labels: [
               { id: "Label_ai_important", name: "AI/Important", type: "user" },
               { id: "Label_bills", name: "Bills", type: "user" },
+              ...createdLabels,
             ],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
+      }
+
+      if (url.includes("/gmail/v1/users/me/labels") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        const created = {
+          id:
+            "Label_" +
+            String(body.name)
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, "_"),
+          name: String(body.name),
+          type: "user",
+        };
+        createdLabels.push(created);
+        return new Response(JSON.stringify(created), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
       }
 
       if (url.includes("/gmail/v1/users/me/messages/") && url.endsWith("/modify")) {
@@ -946,7 +1173,6 @@ describe("Studio approval executes through the ToolExecutor", () => {
     }) as unknown as typeof fetch;
 
     const testConfig = loadConfig({
-      GATEWAY_API_KEY: "test-gateway-key",
       GATEWAY_URL: "http://localhost:8000",
       GMAIL_ACCESS_TOKEN: "tok-approve",
       GMAIL_REFRESH_TOKEN: "ref-approve",
@@ -965,6 +1191,7 @@ describe("Studio approval executes through the ToolExecutor", () => {
         actionRequired: true,
         confidence: 0.9,
         labelsApplied: ["AI/Important"],
+        labelsRemoved: ["INBOX"],
         retainedInInbox: false,
         status: "dry_run",
         processedAt: new Date().toISOString(),
@@ -979,6 +1206,51 @@ describe("Studio approval executes through the ToolExecutor", () => {
         actionRequired: true,
         confidence: 0.8,
         labelsApplied: ["Bills"],
+        retainedInInbox: true,
+        status: "dry_run",
+        processedAt: new Date().toISOString(),
+      },
+      {
+        tenantId: "personal",
+        messageId: "approve-no-archive",
+        threadId: "t-3",
+        category: "newsletters",
+        importance: "low",
+        urgency: "none",
+        actionRequired: false,
+        confidence: 0.9,
+        labelsApplied: ["AI/Important"],
+        labelsRemoved: [],
+        retainedInInbox: false,
+        status: "dry_run",
+        processedAt: new Date().toISOString(),
+      },
+      {
+        tenantId: "personal",
+        messageId: "approve-unread",
+        threadId: "t-4",
+        category: "receipts",
+        importance: "normal",
+        urgency: "none",
+        actionRequired: false,
+        confidence: 0.9,
+        labelsApplied: [],
+        labelsRemoved: ["UNREAD"],
+        retainedInInbox: true,
+        status: "dry_run",
+        processedAt: new Date().toISOString(),
+      },
+      {
+        tenantId: "personal",
+        messageId: "approve-create-label",
+        threadId: "t-5",
+        category: "work",
+        importance: "normal",
+        urgency: "none",
+        actionRequired: false,
+        confidence: 0.9,
+        labelsApplied: ["AI/New Topic"],
+        labelsRemoved: [],
         retainedInInbox: true,
         status: "dry_run",
         processedAt: new Date().toISOString(),
@@ -1021,6 +1293,62 @@ describe("Studio approval executes through the ToolExecutor", () => {
     expect(modifyCalls[0]!.body.removeLabelIds).toEqual(["INBOX"]);
 
     expect(seedStore.getRecord("personal", "approve-ok")?.status).toBe("applied");
+  });
+
+  it("does not archive when the recorded action has no INBOX removal (archive opt-in)", async () => {
+    modifyCalls = [];
+
+    const res = await fetch(`${serverUrl}/api/triage/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenantId: "personal", messageId: "approve-no-archive" }),
+    });
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as any;
+    expect(data.ok).toBe(true);
+    expect(data.labelsRemoved).toEqual([]);
+
+    expect(modifyCalls).toHaveLength(1);
+    expect(modifyCalls[0]!.body.addLabelIds).toEqual(["Label_ai_important"]);
+    expect(modifyCalls[0]!.body.removeLabelIds).toEqual([]);
+    expect(seedStore.getRecord("personal", "approve-no-archive")?.status).toBe("applied");
+  });
+
+  it("applies a recorded UNREAD removal", async () => {
+    modifyCalls = [];
+
+    const res = await fetch(`${serverUrl}/api/triage/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenantId: "personal", messageId: "approve-unread" }),
+    });
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as any;
+    expect(data.ok).toBe(true);
+    expect(data.labelsRemoved).toEqual(["UNREAD"]);
+
+    expect(modifyCalls).toHaveLength(1);
+    expect(modifyCalls[0]!.body.addLabelIds).toEqual([]);
+    expect(modifyCalls[0]!.body.removeLabelIds).toEqual(["UNREAD"]);
+  });
+
+  it("creates a missing label through the gated executor before applying it", async () => {
+    modifyCalls = [];
+
+    const res = await fetch(`${serverUrl}/api/triage/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenantId: "personal", messageId: "approve-create-label" }),
+    });
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as any;
+    expect(data.ok).toBe(true);
+    expect(createdLabels.some((l) => l.name === "AI/New Topic")).toBe(true);
+
+    expect(modifyCalls).toHaveLength(1);
+    expect(modifyCalls[0]!.body.addLabelIds).toEqual(["Label_ai_new_topic"]);
+    expect(modifyCalls[0]!.body.removeLabelIds).toEqual([]);
+    expect(seedStore.getRecord("personal", "approve-create-label")?.status).toBe("applied");
   });
 
   it("surfaces tool errors and leaves the record pending when Gmail fails", async () => {
@@ -1083,7 +1411,6 @@ describe("Studio per-tenant run guard", () => {
     }) as unknown as typeof fetch;
 
     const testConfig = loadConfig({
-      GATEWAY_API_KEY: "test-gateway-key",
       GATEWAY_URL: "http://localhost:8000",
       GMAIL_ACCESS_TOKEN: "tok-guard",
       GMAIL_REFRESH_TOKEN: "ref-guard",
@@ -1182,7 +1509,6 @@ describe("Studio cron scheduler", () => {
   beforeAll(async () => {
     dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-cron-"));
     const testConfig = loadConfig({
-      GATEWAY_API_KEY: "test-gateway-key",
       GATEWAY_URL: "http://localhost:8000",
     });
     server = new StudioServer({ port: 3845, config: testConfig, dataDir });
@@ -1246,7 +1572,6 @@ describe("Studio cron preview", () => {
   beforeAll(async () => {
     dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-cron-preview-"));
     const testConfig = loadConfig({
-      GATEWAY_API_KEY: "test-gateway-key",
       GATEWAY_URL: "http://localhost:8000",
     });
     server = new StudioServer({ port: 3847, config: testConfig, dataDir });
@@ -1335,7 +1660,6 @@ describe("Studio shutdown drains in-flight runs", () => {
     }) as unknown as typeof fetch;
 
     const testConfig = loadConfig({
-      GATEWAY_API_KEY: "test-gateway-key",
       GATEWAY_URL: "http://localhost:8000",
       GMAIL_ACCESS_TOKEN: "tok-drain",
       GMAIL_REFRESH_TOKEN: "ref-drain",
@@ -1419,7 +1743,6 @@ describe("Studio shutdown gives up on a run that outlives the drain timeout", ()
     }) as unknown as typeof fetch;
 
     const testConfig = loadConfig({
-      GATEWAY_API_KEY: "test-gateway-key",
       GATEWAY_URL: "http://localhost:8000",
       GMAIL_ACCESS_TOKEN: "tok-drain-timeout",
       GMAIL_REFRESH_TOKEN: "ref-drain-timeout",
@@ -1465,4 +1788,340 @@ describe("Studio shutdown gives up on a run that outlives the drain timeout", ()
     expect(server.getSchedulerStatus().lastError).toContain("closed");
     expect(server.getSchedulerStatus().lastReport).toBeUndefined();
   }, 10_000);
+});
+
+describe("Studio session tenant binding & authorization (P0.2)", () => {
+  let server: StudioServer;
+  let serverUrl: string;
+  let dataDir: string;
+  let seedStore: SqliteTriageStore;
+  const modifyCalls: { messageId: string; body: Record<string, unknown> }[] = [];
+
+  const authenticator = (req: IncomingMessage) => {
+    const user = req.headers["x-test-user"];
+    if (user === "alice") return { userId: "user-alice", tenantIds: ["tenant-a"] };
+    if (user === "bob") return { userId: "user-bob", tenantIds: ["tenant-b"] };
+    if (user === "admin") return { userId: "local-admin", tenantIds: "*" as const, isAdmin: true };
+    if (user === "wild") return { userId: "misconfigured", tenantIds: "*" as const };
+    return undefined;
+  };
+
+  async function api(
+    path: string,
+    init: RequestInit = {},
+    user?: string,
+  ): Promise<{ status: number; data: any }> {
+    const headers: Record<string, string> = {
+      ...(init.body ? { "Content-Type": "application/json" } : {}),
+      ...(user ? { "x-test-user": user } : {}),
+      ...((init.headers as Record<string, string> | undefined) ?? {}),
+    };
+    const res = await fetch(`${serverUrl}${path}`, { ...init, headers });
+    const text = await res.text();
+    let data: any;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = text;
+    }
+    return { status: res.status, data };
+  }
+
+  beforeAll(async () => {
+    dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-auth-"));
+
+    const accountStore = new GmailAccountStore({ baseDir: dataDir });
+    accountStore.upsertAccount({ id: "tenant-a", label: "Tenant A", accessToken: "tok-a" }, true);
+    accountStore.upsertAccount({ id: "tenant-b", label: "Tenant B", accessToken: "tok-b" }, false);
+
+    seedStore = new SqliteTriageStore({ baseDir: dataDir });
+    seedStore.init();
+    const now = new Date().toISOString();
+    const baseRecord = {
+      threadId: "t",
+      category: "work",
+      importance: "normal",
+      urgency: "none",
+      actionRequired: false,
+      confidence: 0.9,
+      labelsApplied: ["AI/Important"],
+      labelsRemoved: ["INBOX"],
+      retainedInInbox: false,
+      status: "dry_run" as const,
+      processedAt: now,
+    };
+    seedStore.recordBatch([
+      { ...baseRecord, tenantId: "tenant-a", messageId: "msg-a1" },
+      { ...baseRecord, tenantId: "tenant-b", messageId: "msg-b1" },
+      { ...baseRecord, tenantId: "tenant-b", messageId: "msg-b2" },
+    ]);
+    seedStore.recordRun({
+      runId: "run-a",
+      tenantId: "tenant-a",
+      command: "cleanupInbox",
+      dryRun: true,
+      allowArchiving: false,
+      totalScanned: 1,
+      totalProcessed: 1,
+      totalSkipped: 0,
+      status: "completed",
+      startedAt: now,
+    });
+    seedStore.recordRun({
+      runId: "run-b-orphan",
+      tenantId: "tenant-b",
+      command: "cleanupInbox",
+      dryRun: true,
+      allowArchiving: false,
+      totalScanned: 0,
+      totalProcessed: 0,
+      totalSkipped: 0,
+      status: "running",
+      startedAt: new Date(Date.now() - 24 * 3_600_000).toISOString(),
+    });
+
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/gmail/v1/users/me/labels") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            labels: [{ id: "Label_ai_important", name: "AI/Important", type: "user" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/gmail/v1/users/me/messages/") && url.endsWith("/modify")) {
+        const messageId = decodeURIComponent(url.split("/messages/")[1]!.replace("/modify", ""));
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        modifyCalls.push({ messageId, body });
+        return new Response(JSON.stringify({ id: messageId, labelIds: body.addLabelIds ?? [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const testConfig = loadConfig({
+      GATEWAY_URL: "http://localhost:8000",
+      GMAIL_ACCESS_TOKEN: "tok-a",
+    });
+
+    server = new StudioServer({
+      port: 0,
+      config: testConfig,
+      dataDir,
+      fetchImpl: mockFetch,
+      authenticator,
+    });
+    serverUrl = (await server.start()).url;
+  });
+
+  afterAll(async () => {
+    await server.stop();
+    seedStore.close();
+    const { rmSync } = await import("node:fs");
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it("requires an authenticated principal and rejects wildcard non-admin sessions", async () => {
+    const shell = await fetch(`${serverUrl}/`);
+    expect(shell.status).toBe(200);
+
+    const anon = await api("/api/triage/records");
+    expect(anon.status).toBe(401);
+
+    const invalid = await api("/api/triage/records", {}, "unknown-user");
+    expect(invalid.status).toBe(401);
+
+    const wild = await api("/api/triage/records", {}, "wild");
+    expect(wild.status).toBe(403);
+    expect(wild.data.error).toMatch(/wildcard/i);
+  });
+
+  it("derives the default tenant from the session and filters account listings", async () => {
+    const alice = await api("/api/triage/records", {}, "alice");
+    expect(alice.status).toBe(200);
+    expect(alice.data.tenant).toBe("tenant-a");
+    expect(alice.data.records.map((r: any) => r.messageId)).toEqual(["msg-a1"]);
+
+    const bob = await api("/api/triage/records", {}, "bob");
+    expect(bob.status).toBe(200);
+    expect(bob.data.tenant).toBe("tenant-b");
+    expect(bob.data.records.map((r: any) => r.messageId).sort()).toEqual(["msg-b1", "msg-b2"]);
+
+    const aliceAccounts = await api("/api/accounts", {}, "alice");
+    expect(aliceAccounts.status).toBe(200);
+    expect(aliceAccounts.data.accounts.map((a: any) => a.id)).toEqual(["tenant-a"]);
+
+    const bobAccounts = await api("/api/accounts", {}, "bob");
+    expect(bobAccounts.status).toBe(200);
+    expect(bobAccounts.data.accounts.map((a: any) => a.id)).toEqual(["tenant-b"]);
+
+    const status = await api("/api/status", {}, "alice");
+    expect(status.status).toBe(200);
+    expect(status.data.activeAccountId).toBe("tenant-a");
+    expect(status.data.accountCount).toBe(1);
+    expect(status.data.dataDir).toBe("");
+  });
+
+  it("denies cross-tenant reads across every tenant-scoped endpoint", async () => {
+    expect((await api("/api/triage/records?tenant=tenant-b", {}, "alice")).status).toBe(403);
+    expect((await api("/api/triage/stats?tenant=tenant-b", {}, "alice")).status).toBe(403);
+    expect((await api("/api/triage/runs?tenant=tenant-b", {}, "alice")).status).toBe(403);
+    expect((await api("/api/triage/runs/run-b-orphan?tenant=tenant-b", {}, "alice")).status).toBe(
+      403,
+    );
+    expect(
+      (await api("/api/triage/runs/run-b-orphan/events?tenant=tenant-b", {}, "alice")).status,
+    ).toBe(403);
+    expect((await api("/api/triage/orphans?tenant=tenant-b", {}, "alice")).status).toBe(403);
+    expect((await api("/api/events/stream?tenant=tenant-b", {}, "alice")).status).toBe(403);
+
+    // Owner can read their own tenant.
+    const bobOrphans = await api("/api/triage/orphans?tenant=tenant-b", {}, "bob");
+    expect(bobOrphans.status).toBe(200);
+    expect(bobOrphans.data.runs.map((r: any) => r.runId)).toEqual(["run-b-orphan"]);
+    const bobRuns = await api("/api/triage/runs?tenant=tenant-b", {}, "bob");
+    expect(bobRuns.status).toBe(200);
+    expect(bobRuns.data.runs.map((r: any) => r.runId)).toContain("run-b-orphan");
+  });
+
+  it("denies cross-tenant mutations, approvals, rollbacks, account actions and reaps", async () => {
+    const before = modifyCalls.length;
+
+    expect(
+      (
+        await api(
+          "/api/triage/approve",
+          {
+            method: "POST",
+            body: JSON.stringify({ tenantId: "tenant-b", messageId: "msg-b1" }),
+          },
+          "alice",
+        )
+      ).status,
+    ).toBe(403);
+    expect(modifyCalls.length).toBe(before);
+    expect(seedStore.getRecord("tenant-b", "msg-b1")?.status).toBe("dry_run");
+
+    expect(
+      (
+        await api(
+          "/api/rollback",
+          {
+            method: "POST",
+            body: JSON.stringify({ tenantId: "tenant-b", messageId: "msg-b1" }),
+          },
+          "alice",
+        )
+      ).status,
+    ).toBe(403);
+
+    expect(
+      (
+        await api(
+          "/api/cleanup/run",
+          {
+            method: "POST",
+            body: JSON.stringify({ tenantId: "tenant-b", dryRun: true }),
+          },
+          "alice",
+        )
+      ).status,
+    ).toBe(403);
+
+    expect(
+      (
+        await api(
+          "/api/triage/orphans/reap",
+          {
+            method: "POST",
+            body: JSON.stringify({ tenantId: "tenant-b" }),
+          },
+          "alice",
+        )
+      ).status,
+    ).toBe(403);
+
+    expect(
+      (
+        await api(
+          "/api/accounts/select",
+          {
+            method: "POST",
+            body: JSON.stringify({ accountId: "tenant-b" }),
+          },
+          "alice",
+        )
+      ).status,
+    ).toBe(403);
+
+    expect(
+      (
+        await api(
+          "/api/accounts/connect",
+          {
+            method: "POST",
+            body: JSON.stringify({ accountId: "tenant-b" }),
+          },
+          "alice",
+        )
+      ).status,
+    ).toBe(403);
+
+    expect(
+      (
+        await api(
+          "/api/accounts/remove",
+          {
+            method: "POST",
+            body: JSON.stringify({ accountId: "tenant-b" }),
+          },
+          "alice",
+        )
+      ).status,
+    ).toBe(403);
+
+    expect((await api("/api/accounts/tenant-b", { method: "DELETE" }, "alice")).status).toBe(403);
+
+    // Global trace and scheduler endpoints are local-admin only.
+    expect((await api("/api/runs", {}, "alice")).status).toBe(403);
+    expect((await api("/api/scheduler", {}, "alice")).status).toBe(403);
+    expect(
+      (
+        await api(
+          "/api/scheduler/start",
+          {
+            method: "POST",
+            body: JSON.stringify({ tenantId: "tenant-a", intervalMinutes: 5 }),
+          },
+          "alice",
+        )
+      ).status,
+    ).toBe(403);
+    expect((await api("/api/scheduler", {}, "admin")).status).toBe(200);
+    expect((await api("/api/runs", {}, "admin")).status).toBe(200);
+  });
+
+  it("allows the owner to approve their own tenant's record", async () => {
+    const res = await api(
+      "/api/triage/approve",
+      {
+        method: "POST",
+        body: JSON.stringify({ tenantId: "tenant-b", messageId: "msg-b2" }),
+      },
+      "bob",
+    );
+    expect(res.status).toBe(200);
+    expect(res.data.ok).toBe(true);
+    expect(modifyCalls).toHaveLength(1);
+    expect(modifyCalls[0]!.messageId).toBe("msg-b2");
+    expect(modifyCalls[0]!.body).toEqual({
+      addLabelIds: ["Label_ai_important"],
+      removeLabelIds: ["INBOX"],
+    });
+    expect(seedStore.getRecord("tenant-b", "msg-b2")?.status).toBe("applied");
+  });
 });

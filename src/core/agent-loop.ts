@@ -193,6 +193,9 @@ export async function runAgent(userMessage: string, opts: AgentLoopOptions): Pro
       `MAX_STEPS (${maxSteps}) exceeded without a final answer`,
     );
   } catch (err) {
+    if (opts.signal?.aborted) {
+      return fail(usage, steps, "aborted", "Run aborted");
+    }
     return fail(usage, steps, "error", err instanceof Error ? err.message : String(err));
   }
 

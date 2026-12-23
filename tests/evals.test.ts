@@ -124,7 +124,7 @@ describe("Milestone 4 (M4) — Evaluation & Benchmarking Suite", () => {
   it("runs the full evaluation suite end-to-end hermetically against mock LLM", async () => {
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         // Return valid classifications for whatever batch was requested
         const sampleSlice = EVAL_FIXTURES.slice(0, 3).map((f) => ({
           threadId: f.id,

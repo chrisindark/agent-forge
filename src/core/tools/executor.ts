@@ -124,6 +124,13 @@ export class ToolExecutor {
       });
     }
 
+    if (ctx.signal?.aborted) {
+      return finish({
+        ok: false,
+        error: { code: "aborted", message: "Tool execution was aborted" },
+      });
+    }
+
     // M5 Mutation Budget & Approval Gate Checks for mutating tools
     if (tool.mutating) {
       const effectiveBudget = ctx.mutationBudget ?? this.mutationBudget;
@@ -189,7 +196,10 @@ export class ToolExecutor {
     const linked = createLinkedSignal(ctx.signal);
     try {
       const result = await withTimeout(
-        tool.handler(parsed.data as never, { ...ctx, signal: linked.signal }),
+        (async () => {
+          if (linked.signal.aborted) throw new DOMException("Aborted", "AbortError");
+          return tool.handler(parsed.data as never, { ...ctx, signal: linked.signal });
+        })(),
         timeoutMs,
         linked.signal,
       );

@@ -14,12 +14,12 @@ them:
 
 1. **Run scope** — one agent run, spanning up to `MAX_STEPS` LLM calls.
 2. **HTTP request scope** — one client→gateway→provider call.
-3. **Gateway-internal fan-out** — the request's life inside Echo Gate's own
+3. **Gateway-internal fan-out** — the request's life inside a compatible gateway's own
    services.
 
 Before M1 the harness had a single `ToolContext.requestId`, threaded unchanged
 through every tool call of a run. That was really a *run-scoped* number wearing
-a *request-scoped* name — and the name collided directly with what Echo Gate
+a *request-scoped* name — and the name collided directly with what a compatible gateway
 means by `X-Request-ID`. Meanwhile the gateway itself has a server-generated
 `X-Correlation-ID` used only for its internal, server-to-server log fan-out.
 

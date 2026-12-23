@@ -5,7 +5,7 @@
  * and file-per-tenant physical isolation without experimental runtime warnings.
  */
 import Database from "better-sqlite3";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, rmdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { AgentEvent, AgentEventSink } from "../../../core/tracing/events.js";
 import type {
@@ -24,6 +24,18 @@ export interface SqliteTriageStoreOptions {
   baseDir?: string;
   /** Specific database file path or ":memory:" to override per-tenant file resolution. */
   dbPath?: string;
+}
+
+/**
+ * Tenant IDs become path segments under the storage base directory, so only
+ * single, plain directory names are allowed. This blocks path traversal
+ * (`../`) and absolute/backslash paths from opening or creating DB files
+ * outside the tenant directory.
+ */
+const TENANT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export function isValidTenantId(tenantId: string): boolean {
+  return TENANT_ID_PATTERN.test(tenantId);
 }
 
 interface TenantDbConnection {
@@ -75,6 +87,9 @@ export class SqliteTriageStore implements TriageStore {
   }
 
   private getConn(tenantId: string): TenantDbConnection {
+    if (!isValidTenantId(tenantId)) {
+      throw new Error(`Invalid tenant identifier: "${tenantId}"`);
+    }
     if (this.closed) {
       throw new Error("Triage store is closed; refusing to reopen a connection.");
     }
@@ -225,7 +240,7 @@ export class SqliteTriageStore implements TriageStore {
 
     // Prepare Statements
     const stmtIsProcessed = db.prepare(
-      "SELECT 1 FROM processed_messages WHERE tenant_id = ? AND message_id = ? LIMIT 1",
+      "SELECT 1 FROM processed_messages WHERE tenant_id = ? AND message_id = ? AND status <> 'failed' LIMIT 1",
     );
 
     const stmtInsertRecord = db.prepare(`
@@ -235,7 +250,11 @@ export class SqliteTriageStore implements TriageStore {
         confidence, labels_applied, labels_removed, retained_in_inbox, status, processed_at, error
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(tenant_id, message_id) DO UPDATE SET
+        thread_id = excluded.thread_id,
         run_id = COALESCE(excluded.run_id, processed_messages.run_id),
+        subject = excluded.subject,
+        sender = excluded.sender,
+        received_at = excluded.received_at,
         category = excluded.category,
         importance = excluded.importance,
         urgency = excluded.urgency,
@@ -729,6 +748,20 @@ export class SqliteTriageStore implements TriageStore {
   }
 
   /**
+   * Retention: deletes completed/failed run summary rows older than the ISO
+   * cutoff for one tenant and returns the number removed.
+   */
+  pruneRuns(tenantId: string, olderThanIso: string): number {
+    const conn = this.getConn(tenantId);
+    const result = conn.db
+      .prepare(
+        "DELETE FROM triage_runs WHERE tenant_id = ? AND started_at < ? AND status <> 'running'",
+      )
+      .run(tenantId, olderThanIso);
+    return Number(result.changes);
+  }
+
+  /**
    * Orphan detection: runs still in `running` status whose `started_at`
    * predates the ISO cutoff (i.e. their process died without recording a
    * completion). Does not modify anything.
@@ -812,6 +845,60 @@ export class SqliteTriageStore implements TriageStore {
       lastMessageDate: row.last_message_date ? String(row.last_message_date) : undefined,
       updatedAt: String(row.updated_at),
     };
+  }
+
+  /**
+   * Permanently removes a tenant's SQLite database (both supported layouts),
+   * including WAL/SHM sidecars, after closing its cached connection.
+   */
+  dropTenant(tenantId: string): void {
+    if (!isValidTenantId(tenantId)) {
+      throw new Error(`Invalid tenant identifier: "${tenantId}"`);
+    }
+    if (this.closed) {
+      throw new Error("Triage store is closed; refusing to touch tenant files.");
+    }
+    if (this.dbPath) {
+      // Static/shared dbPath (including :memory:): delete this tenant's rows
+      // while preserving other tenants in the same database.
+      const conn = this.getConn(tenantId);
+      const tx = conn.db.transaction(() => {
+        for (const table of ["processed_messages", "checkpoints", "triage_runs", "run_events"]) {
+          conn.db.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(tenantId);
+        }
+      });
+      tx();
+      return;
+    }
+    const existing = this.connections.get(tenantId);
+    if (existing) {
+      try {
+        existing.db.close();
+      } catch {
+        // Ignore already closed handles.
+      }
+      this.connections.delete(tenantId);
+    }
+
+    const tenantDirs = [
+      resolve(this.baseDir, tenantId),
+      resolve(this.baseDir, "tenants", tenantId),
+    ];
+    for (const dir of tenantDirs) {
+      for (const name of ["triage.db", "triage.db-wal", "triage.db-shm"]) {
+        rmSync(resolve(dir, name), { force: true });
+      }
+      try {
+        rmdirSync(dir);
+      } catch {
+        // Not empty / missing — leave directory in place.
+      }
+    }
+    try {
+      rmdirSync(resolve(this.baseDir, "tenants"));
+    } catch {
+      // Parent tenants dir missing or has other tenants.
+    }
   }
 
   close(): void {

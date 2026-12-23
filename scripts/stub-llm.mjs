@@ -1,18 +1,18 @@
 #!/usr/bin/env node
 /**
- * Local, OpenAI-compatible stub gateway for live daemon smoke runs.
+ * Local, OpenAI-compatible stub LLM endpoint for live daemon smoke runs.
  *
  * Dev-only: never used by tests or CI. It answers every
  * `POST /api/v1/chat/completions` with one stub classification per thread found
  * in the user prompt, so the real daemon/CLI can be exercised against real
- * Gmail without spending real gateway tokens. Bind to loopback only.
+ * Gmail without spending real provider tokens. Bind to loopback only.
  *
- *   node scripts/stub-gateway.mjs &
+ *   node scripts/stub-llm.mjs &
  *   GATEWAY_URL=http://127.0.0.1:8731 npm run daemon -- --once --dry-run --limit=2 --batch=2
  */
 import http from "node:http";
 
-const PORT = Number(process.env.STUB_GATEWAY_PORT ?? 8731);
+const PORT = Number(process.env.STUB_LLM_PORT ?? 8731);
 const HOST = "127.0.0.1";
 
 function classificationFor(threadId) {
@@ -36,7 +36,7 @@ const server = http.createServer((req, res) => {
   req.on("end", () => {
     if (req.method !== "POST" || !req.url?.endsWith("/api/v1/chat/completions")) {
       res.writeHead(404, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ detail: "stub gateway: only POST /api/v1/chat/completions" }));
+      res.end(JSON.stringify({ detail: "stub LLM endpoint: only POST /api/v1/chat/completions" }));
       return;
     }
 
@@ -61,7 +61,7 @@ const server = http.createServer((req, res) => {
     const content = `\`\`\`json\n${JSON.stringify(classifications)}\n\`\`\``;
 
     console.log(
-      `[stub-gateway] ${req.method} ${req.url} → ${classifications.length} classification(s)`,
+      `[stub-llm] ${req.method} ${req.url} → ${classifications.length} classification(s)`,
     );
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(
@@ -77,5 +77,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`[stub-gateway] listening on http://${HOST}:${PORT}`);
+  console.log(`[stub-llm] listening on http://${HOST}:${PORT}`);
 });

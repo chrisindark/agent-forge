@@ -132,8 +132,6 @@ async function main(): Promise<void> {
           console.log(`         • Step ${e.step}: LLM call (${e.model})`);
         } else if (e.type === "tool_call") {
           console.log(`         • Tool Call: ${e.name}`);
-        } else if (e.type === "tool_result") {
-          console.log(`         • Tool Result: ${e.name} (ok: ${e.ok})`);
         } else if (e.type === "run_finished") {
           console.log(`         • Run Finished: reason=${e.terminationReason}, steps=${e.steps}`);
         }

@@ -1,7 +1,7 @@
 /**
- * Trajectory assertion engine and replay runner — Milestone 4 (M4).
+ * Trajectory assertion engine and replay runner.
  *
- * Implements deterministic trajectory testing without live LLM non-determinism:
+ * Deterministic trajectory testing without live LLM non-determinism:
  * - Replays pre-recorded agent turns.
  * - Asserts chronological tool invocation sequences and argument constraints.
  * - Enforces step count bounds and structured termination reasons.
@@ -11,8 +11,6 @@ import { runAgent } from "../core/agent-loop.js";
 import { ToolRegistry } from "../core/tools/registry.js";
 import { ToolExecutor } from "../core/tools/executor.js";
 import type { AgentResult, RunEvent } from "../core/types.js";
-import { GatewayClient } from "../core/gateway/gateway-client.js";
-import { createGatewayDiagnosticTools } from "../tools/gateway/index.js";
 import { GmailClient } from "../tools/gmail/gmail-client.js";
 import { createGmailAssistantTools } from "../agents/gmail-assistant/tools.js";
 import type {
@@ -183,89 +181,13 @@ export function assertTrajectory(
 /**
  * Creates default hermetic registry and executor for a given agent type.
  */
-export function createHermeticTestEnvironment(agentType: "gateway" | "gmail-assistant"): {
+export function createHermeticTestEnvironment(agentType: "gmail-assistant"): {
   registry: ToolRegistry;
   executor: ToolExecutor;
 } {
   const registry = new ToolRegistry();
 
-  if (agentType === "gateway") {
-    const mockGatewayClient = new GatewayClient({
-      baseUrl: "http://localhost:8000",
-      apiKey: "test-gateway-key",
-      fetchImpl: (async (url: string | URL | Request) => {
-        const sUrl = String(url);
-        if (sUrl.includes("/health")) {
-          return new Response(
-            JSON.stringify({
-              ready: { ok: true, status: 200 },
-              worker: { ok: true, status: 200 },
-              celery: { ok: true, status: 200 },
-              degraded: [],
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          );
-        }
-        if (sUrl.includes("/gateway-requests/by-hash")) {
-          return new Response(
-            JSON.stringify({
-              request_id: "af-trace-101",
-              exact_hash: "0a1b2c3d4e5f",
-              model: "openai/gpt-oss-20b",
-              latency_ms: 120,
-              cached: true,
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          );
-        }
-        if (sUrl.includes("/gateway-requests")) {
-          return new Response(
-            JSON.stringify({
-              items: [
-                {
-                  request_id: "af-trace-101",
-                  exact_hash: "0a1b2c3d4e5f",
-                  model: "openai/gpt-oss-20b",
-                  latency_ms: 850,
-                  cached: false,
-                },
-              ],
-              total: 1,
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          );
-        }
-        if (sUrl.includes("/analytics/dashboard")) {
-          return new Response(
-            JSON.stringify({
-              total_requests: 1500,
-              cache_hits: 1200,
-              hit_rate: 0.8,
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          );
-        }
-        if (sUrl.includes("/analytics/latency")) {
-          return new Response(
-            JSON.stringify({
-              p50_ms: 45,
-              p95_ms: 180,
-              p99_ms: 350,
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          );
-        }
-        return new Response(JSON.stringify({ ok: true }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }) as unknown as typeof fetch,
-    });
-
-    for (const tool of createGatewayDiagnosticTools(mockGatewayClient)) {
-      registry.register(tool);
-    }
-  } else {
+  if (agentType === "gmail-assistant") {
     const mockGmailClient = new GmailClient({
       accessToken: "mock-token",
       fetchImpl: (async (url: string | URL | Request) => {

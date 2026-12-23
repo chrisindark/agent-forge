@@ -3,6 +3,7 @@
  * Reverts labels added, restores removed INBOX labels, and updates SQLite audit records.
  */
 import type { GmailClient } from "../../tools/gmail/gmail-client.js";
+import type { ToolApprovalHandler } from "../../core/types.js";
 import { ToolExecutor } from "../../core/tools/executor.js";
 import { ToolRegistry } from "../../core/tools/registry.js";
 import { createApplyLabelTool } from "../../tools/gmail/index.js";
@@ -11,6 +12,8 @@ import type { RollbackItemResult, RollbackRunResult, TriageStore } from "./stora
 
 export interface RollbackOptions {
   signal?: AbortSignal;
+  /** Required approval gate for rollback mutations; omit to fail closed. */
+  approvalHandler?: ToolApprovalHandler;
 }
 
 /**
@@ -72,8 +75,9 @@ export async function rollbackEmail(
       const executor = new ToolExecutor(registry, {
         defaultTimeoutMs: 10_000,
         mutationBudget: 1,
-        // Rollback is an explicit operator action (CLI/Studio button); gate remains fail-closed for unknown callers.
-        approvalHandler: async () => true,
+        // Rollback is an undo mutation and is still gated: the explicit
+        // operator surfaces (CLI/Studio) supply an approval handler.
+        approvalHandler: opts?.approvalHandler,
       });
       const outcome = await executor.run(
         {
@@ -108,8 +112,10 @@ export async function rollbackEmail(
     };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
+    // Keep the record rollback-eligible after a failed attempt so the
+    // operator can retry once the transient failure/approval issue is fixed.
     if (store.updateRecordStatus) {
-      await store.updateRecordStatus(tenantId, messageId, "failed", errMsg);
+      await store.updateRecordStatus(tenantId, messageId, "applied", errMsg);
     }
     return {
       messageId,
@@ -155,8 +161,8 @@ export async function rollbackRun(
     }
   }
 
-  // Update run record in SQLite if all were rolled back
-  if (store.getRun && store.recordRun) {
+  // Update run record in SQLite only when every applied message rolled back.
+  if (store.getRun && store.recordRun && totalFailed === 0 && appliedRecords.length > 0) {
     const run = await store.getRun(tenantId, runId);
     if (run) {
       run.status = "rolled_back";

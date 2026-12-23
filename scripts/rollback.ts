@@ -171,9 +171,12 @@ async function main(): Promise<void> {
 
   const agent = createGmailAssistantAgent({ config, gmailClient: client });
 
+  // Explicit local operator CLI: running this command is the rollback approval.
+  const rollbackOpts = { approvalHandler: async () => true };
+
   if (opts.runId) {
     console.log(`\nRolling back entire run: ${opts.runId} on ${accountDisplay}...`);
-    const result = await agent.rollbackRun(tenantId, opts.runId, store);
+    const result = await agent.rollbackRun(tenantId, opts.runId, store, rollbackOpts);
     console.log(
       `\nRollback Run Summary:\n` +
         `  Total Attempted:  ${result.totalAttempted}\n` +
@@ -191,7 +194,7 @@ async function main(): Promise<void> {
     }
   } else if (opts.messageId) {
     console.log(`\nRolling back message: ${opts.messageId} on ${accountDisplay}...`);
-    const result = await agent.rollbackEmail(tenantId, opts.messageId, store);
+    const result = await agent.rollbackEmail(tenantId, opts.messageId, store, rollbackOpts);
     if (result.success) {
       console.log(
         `\n✔ Message ${opts.messageId} rolled back successfully!\n` +

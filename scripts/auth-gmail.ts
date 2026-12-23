@@ -11,11 +11,25 @@
  *   npm run auth:gmail -- --use=work
  */
 import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
 import { URL } from "node:url";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import dotenv from "dotenv";
 import { resolve } from "node:path";
 import { GmailClient } from "../src/tools/gmail/gmail-client.js";
+import {
+  buildGmailAuthUrl,
+  buildTokenExchangeBody,
+  createPkcePair,
+  isLoopbackRedirectHost,
+  resolveGmailRedirectUri,
+  resolveOAuthClientMode,
+} from "../src/tools/gmail/oauth.js";
+import {
+  resolveGmailOAuthScopes,
+  type GmailScopeProfile,
+} from "../src/tools/gmail/oauth-scopes.js";
+import { redactText } from "../src/core/redact.js";
 import {
   GmailAccountStore,
   deriveAccountIdFromEmail,
@@ -95,19 +109,21 @@ if (opts.useAccount) {
   process.exit(0);
 }
 
-const clientId = process.env.GMAIL_CLIENT_ID;
-const clientSecret = process.env.GMAIL_CLIENT_SECRET;
-const port = 3000;
-const redirectUri = `http://localhost:${port}/auth/google/callback`;
-const scopes = [
-  "https://www.googleapis.com/auth/gmail.modify",
-  "https://www.googleapis.com/auth/gmail.labels",
-];
-const scope = scopes.join(" ");
+const clientId = process.env.GMAIL_CLIENT_ID?.trim();
+const clientSecret = process.env.GMAIL_CLIENT_SECRET?.trim();
+const clientMode = resolveOAuthClientMode({
+  clientType: process.env.GMAIL_OAUTH_CLIENT_TYPE,
+  clientSecret,
+});
+const defaultPort = 3000;
+const scopeProfile: GmailScopeProfile =
+  process.env.GMAIL_OAUTH_SCOPE_PROFILE === "readonly" ? "readonly" : "modify";
 
-if (!clientId || !clientSecret) {
+if (!clientId || (clientMode === "confidential" && !clientSecret)) {
   console.error(
-    "❌ Error: GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET must be set in .env or environment.",
+    clientMode === "confidential"
+      ? "❌ Error: GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET must be set in .env or environment (or set GMAIL_OAUTH_CLIENT_TYPE=public for a PKCE-only public client)."
+      : "❌ Error: GMAIL_CLIENT_ID must be set in .env or environment.",
   );
   console.error("Example:");
   console.error(
@@ -116,13 +132,35 @@ if (!clientId || !clientSecret) {
   process.exit(1);
 }
 
-const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-authUrl.searchParams.set("client_id", clientId);
-authUrl.searchParams.set("redirect_uri", redirectUri);
-authUrl.searchParams.set("response_type", "code");
-authUrl.searchParams.set("scope", scope);
-authUrl.searchParams.set("access_type", "offline");
-authUrl.searchParams.set("prompt", "consent select_account");
+let redirectUri = "";
+try {
+  redirectUri = resolveGmailRedirectUri({
+    configured: process.env.GMAIL_REDIRECT_URI,
+    defaultLocal: `http://localhost:${defaultPort}/auth/google/callback`,
+    requiredPath: "/auth/google/callback",
+  });
+  const parsed = new URL(redirectUri);
+  if (!isLoopbackRedirectHost(parsed.hostname) || parsed.protocol !== "http:") {
+    throw new Error(
+      "The CLI helper only listens on a loopback http callback. Use hosted Studio with GMAIL_REDIRECT_URI on your HTTPS domain for real-domain redirects (see docs/oauth-setup.md).",
+    );
+  }
+} catch (err) {
+  console.error(`❌ ${redactText(err instanceof Error ? err.message : String(err))}`);
+  process.exit(1);
+}
+const redirectUrl = new URL(redirectUri);
+const port = Number(redirectUrl.port || 80);
+const callbackPath = redirectUrl.pathname;
+const pkce = createPkcePair();
+const oauthState = randomUUID();
+const authUrl = buildGmailAuthUrl({
+  clientId,
+  redirectUri,
+  state: oauthState,
+  pkce,
+  scopes: resolveGmailOAuthScopes(scopeProfile),
+});
 
 console.log("\n=======================================================");
 console.log("          GMAIL MULTI-ACCOUNT OAUTH2 SETUP             ");
@@ -133,6 +171,9 @@ if (opts.accountId) {
 console.log("1. Open the following URL in your browser:\n");
 console.log(authUrl.toString());
 console.log("\n2. Choose the Google account you want to connect and grant Gmail permissions.");
+console.log(
+  `   Client mode: ${clientMode}${clientMode === "confidential" ? " (backend secret)" : " (PKCE-only, no secret)"}; scope profile: ${scopeProfile}`,
+);
 console.log(`3. Waiting for Google callback on ${redirectUri}...\n`);
 
 const server = createServer(async (req, res) => {
@@ -141,9 +182,17 @@ const server = createServer(async (req, res) => {
     if (reqUrl.pathname === "/" && req.method === "GET") {
       res.writeHead(200, { "Content-Type": "text/plain" });
       res.end("Gmail OAuth Helper Ready");
-    } else if (reqUrl.pathname === "/auth/google/callback" && req.method === "GET") {
+    } else if (reqUrl.pathname === callbackPath && req.method === "GET") {
       const code = reqUrl.searchParams.get("code");
       const error = reqUrl.searchParams.get("error");
+      const returnedState = reqUrl.searchParams.get("state") || "";
+
+      if (returnedState !== oauthState) {
+        res.writeHead(400, { "Content-Type": "text/plain" });
+        res.end("Invalid or missing OAuth state. Restart the auth command and try again.");
+        console.error("❌ OAuth state mismatch; refusing token exchange.");
+        return;
+      }
 
       if (error) {
         res.writeHead(400, { "Content-Type": "text/html" });
@@ -159,20 +208,22 @@ const server = createServer(async (req, res) => {
         return;
       }
 
+      const tokenBody = buildTokenExchangeBody({
+        code,
+        redirectUri,
+        clientId,
+        clientSecret: clientMode === "confidential" ? clientSecret : undefined,
+        clientMode,
+        codeVerifier: pkce.verifier,
+      });
       const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          code,
-          client_id: clientId,
-          client_secret: clientSecret,
-          redirect_uri: redirectUri,
-          grant_type: "authorization_code",
-        }).toString(),
+        body: tokenBody,
       });
 
       if (!tokenRes.ok) {
-        const errText = await tokenRes.text();
+        const errText = redactText(await tokenRes.text());
         res.writeHead(500, { "Content-Type": "text/html" });
         res.end(`<h1>Token Exchange Failed</h1><pre>${errText}</pre>`);
         console.error(`❌ Failed to exchange code for tokens: ${errText}`);

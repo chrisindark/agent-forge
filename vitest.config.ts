@@ -2,7 +2,7 @@
  * Vitest configuration.
  *
  * Tests are hermetic: the gateway is mocked (`tests/smoke.test.ts`,
- * `tests/health.test.ts`), so no live Echo Gate instance is needed.
+ * mock-based tests), so no live LLM endpoint is needed.
  */
 import { defineConfig } from "vitest/config";
 

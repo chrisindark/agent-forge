@@ -19,6 +19,7 @@ import {
   type CronSchedule,
 } from "../../core/cron.js";
 import type { AgentEventSink } from "../../core/tracing/events.js";
+import type { ToolApprovalHandler } from "../../core/types.js";
 import type { GmailAssistantAgent } from "./agent.js";
 import type { CleanupRunReport, InboxCleanupOptions } from "./cleanup-runner.js";
 import type { GmailRunOptions } from "./types.js";
@@ -48,6 +49,10 @@ export interface DaemonOptions {
   query?: string;
   /** When true (default), previews proposed actions without modifying Gmail. */
   dryRun?: boolean;
+  /** Approval gate for non-dry-run mutations. Omit to fail closed (mutations blocked). */
+  approvalHandler?: ToolApprovalHandler;
+  /** Max mutating Gmail operations per iteration. Default: 0 (read-only). */
+  mutationBudget?: number;
   /** When true, allows removing INBOX label for verified safe archive candidates (default: false). */
   allowArchiving?: boolean;
   /** When true, allows removing UNREAD label for verified safe non-actionable emails (default: false). */
@@ -159,6 +164,8 @@ export class DaemonRunner {
   private readonly maxTotalMessages: number;
   private readonly query: string;
   private readonly dryRun: boolean;
+  private readonly approvalHandler?: ToolApprovalHandler;
+  private readonly mutationBudget: number;
   private readonly allowArchiving: boolean;
   private readonly allowMarkAsRead: boolean;
   private readonly resume: boolean;
@@ -182,6 +189,8 @@ export class DaemonRunner {
     this.maxTotalMessages = options.maxTotalMessages ?? 50;
     this.query = options.query ?? "label:INBOX";
     this.dryRun = options.dryRun ?? true;
+    this.approvalHandler = options.approvalHandler;
+    this.mutationBudget = options.mutationBudget ?? 0;
     this.allowArchiving = options.allowArchiving ?? false;
     this.allowMarkAsRead = options.allowMarkAsRead ?? false;
     this.resume = options.resume ?? true;
@@ -463,6 +472,8 @@ export class DaemonRunner {
       maxTotalMessages: this.maxTotalMessages,
       query: this.query,
       dryRun: this.dryRun,
+      approvalHandler: this.approvalHandler,
+      mutationBudget: this.mutationBudget,
       allowArchiving: this.allowArchiving,
       allowMarkAsRead: this.allowMarkAsRead,
       resumeFromCheckpoint: this.resume,

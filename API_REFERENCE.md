@@ -264,7 +264,7 @@ export interface ChatResponse {
   usage: TokenUsage;         // {prompt_tokens, completion_tokens, total_tokens}
   model: string;             // EFFECTIVE model — a fallback may have switched it
   requestedModel: string;
-  cacheInfo?: unknown;       // Echo Gate cache introspection, verbatim when present
+  cacheInfo?: unknown;       // a compatible gateway cache introspection, verbatim when present
   xCache: string | null;     // X-Cache response header
   requestId: string;         // af-<uuid>; sent as X-Request-ID, echoed in gateway logs
   latencyMs: number;
@@ -1448,7 +1448,3 @@ npm run eval
 npm run eval -- --model=qwen2.5:3b
 npm run eval -- --category=finance
 ```
-
-
-
-

@@ -40,6 +40,6 @@ npm run format:check
 When working on gateway integration or verifying live model round-trips:
 
 ```bash
-# Requires running Echo Gate gateway at GATEWAY_URL with valid GATEWAY_API_KEY
+# Requires running LLM gateway at GATEWAY_URL with valid GATEWAY_API_KEY
 npm run smoke
 ```

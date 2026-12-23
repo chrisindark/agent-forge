@@ -1,6 +1,6 @@
 # Caching
 
-What Echo Gate caches, what the harness observes, and the behaviors that look
+What a compatible gateway caches, what the harness observes, and the behaviors that look
 like bugs but are design. Field-level detail on `cache_info` below.
 
 ## Two caches

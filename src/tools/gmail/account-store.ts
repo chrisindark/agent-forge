@@ -6,9 +6,18 @@
  * personal/work Gmail accounts to share the same Google Cloud OAuth Client
  * (`GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET`).
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, resolve } from "node:path";
 import { GmailClient } from "./gmail-client.js";
+import { createTokenCipher, isEncryptedToken, type TokenCipher } from "./token-cipher.js";
 
 export interface GmailAccountRecord {
   /** Stable slug / tenant ID used for SQLite isolation (e.g. "personal", "work"). */
@@ -92,40 +101,135 @@ export function deriveAccountIdFromEmail(emailAddress: string, existingIds: stri
   return `${base}-${idx}`;
 }
 
+export interface GmailAccountStoreOptions {
+  baseDir?: string;
+  filePath?: string;
+  /** Inject a custom TokenCipher (e.g. KMS/secret-manager wrapper in tests/hosts). */
+  tokenCipher?: TokenCipher;
+  /** Explicit encryption secret; defaults to GMAIL_TOKEN_ENCRYPTION_KEY or a local key file. */
+  encryptionKey?: string;
+}
+
 export class GmailAccountStore {
   public readonly baseDir: string;
   public readonly filePath: string;
+  private readonly injectedCipher?: TokenCipher;
+  private readonly encryptionKey?: string;
+  private readonly keyFilePath: string;
+  private cachedCipher?: TokenCipher;
 
-  constructor(opts?: { baseDir?: string; filePath?: string }) {
+  constructor(opts?: GmailAccountStoreOptions) {
     this.baseDir = opts?.baseDir ?? resolve(process.cwd(), "data");
     this.filePath = opts?.filePath ?? resolve(this.baseDir, "gmail-accounts.json");
+    this.injectedCipher = opts?.tokenCipher;
+    this.encryptionKey = opts?.encryptionKey;
+    this.keyFilePath = resolve(this.baseDir, ".gmail-token.key");
   }
 
+  private getCipher(): TokenCipher {
+    if (this.injectedCipher) return this.injectedCipher;
+    if (!this.cachedCipher) {
+      this.cachedCipher = createTokenCipher({
+        key: this.encryptionKey,
+        keyFilePath: this.keyFilePath,
+        requireExplicitKey: process.env.NODE_ENV === "production",
+      });
+    }
+    return this.cachedCipher;
+  }
+
+  /**
+   * Loads the accounts file, decrypting encrypted OAuth tokens and migrating
+   * any legacy plaintext tokens to encrypted form on read. In-memory records
+   * hold plaintext tokens; on-disk JSON holds `enc:v1:...` envelopes only.
+   */
   load(): GmailAccountsFile {
     if (!existsSync(this.filePath)) {
       return { accounts: [] };
     }
+    const raw = readFileSync(this.filePath, "utf8");
+    let parsed: Partial<GmailAccountsFile>;
     try {
-      const raw = readFileSync(this.filePath, "utf8");
-      const parsed = JSON.parse(raw) as Partial<GmailAccountsFile>;
-      return {
-        activeAccountId:
-          typeof parsed.activeAccountId === "string" && parsed.activeAccountId.trim()
-            ? parsed.activeAccountId.trim()
-            : undefined,
-        accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
-      };
+      parsed = JSON.parse(raw) as Partial<GmailAccountsFile>;
     } catch {
       return { accounts: [] };
     }
+
+    let needsMigration = false;
+    const rawAccounts = Array.isArray(parsed.accounts)
+      ? (parsed.accounts as GmailAccountRecord[])
+      : [];
+    const accounts = rawAccounts.map((acc) => {
+      const out: GmailAccountRecord = { ...acc };
+      if (typeof out.refreshToken === "string" && out.refreshToken.length > 0) {
+        if (isEncryptedToken(out.refreshToken)) {
+          out.refreshToken = this.getCipher().decrypt(out.refreshToken);
+        } else {
+          needsMigration = true;
+        }
+      }
+      if (typeof out.accessToken === "string" && out.accessToken.length > 0) {
+        if (isEncryptedToken(out.accessToken)) {
+          out.accessToken = this.getCipher().decrypt(out.accessToken);
+        } else {
+          needsMigration = true;
+        }
+      }
+      return out;
+    });
+
+    const result: GmailAccountsFile = {
+      activeAccountId:
+        typeof parsed.activeAccountId === "string" && parsed.activeAccountId.trim()
+          ? parsed.activeAccountId.trim()
+          : undefined,
+      accounts,
+    };
+
+    if (needsMigration) {
+      // Rewrite legacy plaintext token fields immediately as encrypted envelopes.
+      this.save(result);
+    }
+    return result;
   }
 
   save(data: GmailAccountsFile): void {
+    const cipher = this.getCipher();
+    const out: GmailAccountsFile = {
+      activeAccountId: data.activeAccountId,
+      accounts: data.accounts.map((acc) => ({
+        ...acc,
+        refreshToken:
+          acc.refreshToken === undefined
+            ? undefined
+            : isEncryptedToken(acc.refreshToken)
+              ? acc.refreshToken
+              : cipher.encrypt(acc.refreshToken),
+        accessToken:
+          acc.accessToken === undefined
+            ? undefined
+            : isEncryptedToken(acc.accessToken)
+              ? acc.accessToken
+              : cipher.encrypt(acc.accessToken),
+      })),
+    };
     mkdirSync(dirname(this.filePath), { recursive: true });
-    writeFileSync(this.filePath, JSON.stringify(data, null, 2) + "\n", {
+    const tmpPath = `${this.filePath}.${process.pid}.tmp`;
+    writeFileSync(tmpPath, JSON.stringify(out, null, 2) + "\n", {
       encoding: "utf8",
       mode: 0o600,
     });
+    try {
+      chmodSync(tmpPath, 0o600);
+    } catch {
+      // Best-effort permission tightening.
+    }
+    renameSync(tmpPath, this.filePath);
+    try {
+      chmodSync(this.filePath, 0o600);
+    } catch {
+      // Best-effort permission tightening.
+    }
   }
 
   private discoverDatabaseIds(): string[] {
@@ -378,6 +482,28 @@ export class GmailAccountStore {
     this.save(file);
   }
 
+  /**
+   * Persists refreshed/rotated tokens for a stored account (encrypted at rest).
+   * Returns false when the account is not in the store (e.g. env-only fallback).
+   */
+  updateTokens(
+    accountId: string,
+    tokens: { accessToken?: string; refreshToken?: string },
+  ): boolean {
+    const file = this.load();
+    const idx = file.accounts.findIndex((a) => a.id === accountId);
+    if (idx < 0) return false;
+    const existing = file.accounts[idx]!;
+    file.accounts[idx] = {
+      ...existing,
+      accessToken: tokens.accessToken ?? existing.accessToken,
+      refreshToken: tokens.refreshToken ?? existing.refreshToken,
+      updatedAt: new Date().toISOString(),
+    };
+    this.save(file);
+    return true;
+  }
+
   removeAccount(accountId: string): boolean {
     const file = this.load();
     const before = file.accounts.length;
@@ -440,6 +566,9 @@ export async function resolveAndVerifyGmailAccount(opts: {
     refreshToken: creds.refreshToken,
     timeoutMs: opts.timeoutMs,
     fetchImpl: opts.fetchImpl,
+    onTokenRefresh: (tokens) => {
+      opts.accountStore.updateTokens(creds.accountId, tokens);
+    },
   });
 
   if (creds.configured && !creds.emailAddress) {

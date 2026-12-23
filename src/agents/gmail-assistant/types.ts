@@ -6,7 +6,7 @@
  * can safely evaluate and enforce inbox actions.
  */
 import { z } from "zod";
-import type { RunEvent, ToolApprovalHandler } from "../../core/types.js";
+import type { RunEvent, TokenUsage, ToolApprovalHandler } from "../../core/types.js";
 import type { AgentEvent } from "../../core/tracing/events.js";
 
 export const EMAIL_CATEGORIES = [
@@ -51,6 +51,13 @@ export interface GmailRunOptions {
   mutationBudget?: number;
   /** When true, approval/budget violations halt the run immediately. */
   failFastOnMutationViolation?: boolean;
+  /** Called after each LLM classification batch with that batch's token usage. */
+  onUsage?: (
+    usage: TokenUsage,
+    context: { runId: string; tenantId?: string },
+  ) => void | Promise<void>;
+  /** Called between batches; a returned string is a fatal hard-stop reason. */
+  checkBudget?: () => string | undefined | Promise<string | undefined>;
 }
 
 export const EMAIL_IMPORTANCE = ["high", "normal", "low"] as const;
@@ -180,7 +187,9 @@ export function normalizeClassificationRaw(raw: unknown): unknown {
     } else if (act.includes("review")) {
       obj.suggestedAction = "review";
     } else {
-      obj.suggestedAction = "keep";
+      // Unknown/unsupported model suggestions (e.g. delete_candidate) must not
+      // be silently treated as safe "keep"; route them to human review.
+      obj.suggestedAction = "review";
     }
   }
 

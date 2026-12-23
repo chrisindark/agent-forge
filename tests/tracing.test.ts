@@ -3,11 +3,7 @@ import { unlinkSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { RunTracer } from "../src/core/tracing/run-tracer.js";
 import { calculateModelCost } from "../src/core/tracing/cost-calculator.js";
-import {
-  parseCacheInfo,
-  extractRunCorrelation,
-  lookupGatewayTraceByHash,
-} from "../src/core/tracing/correlation.js";
+import { parseCacheInfo, extractRunCorrelation } from "../src/core/tracing/correlation.js";
 import type { RunRecord } from "../src/index.js";
 import { ToolRegistry } from "../src/core/tools/registry.js";
 import { ToolExecutor } from "../src/core/tools/executor.js";
@@ -110,7 +106,7 @@ describe("Milestone 3 (M3) — Run Tracing, Correlation & Observability", () => 
     it("extracts correlation tokens (runId, requestIds, exactHashes) from RunRecord", () => {
       const mockRun: RunRecord = {
         runId: "run-999",
-        agent: "gateway",
+        agent: "gmail-assistant",
         startedAt: new Date().toISOString(),
         finishedAt: new Date().toISOString(),
         durationMs: 450,
@@ -146,20 +142,6 @@ describe("Milestone 3 (M3) — Run Tracing, Correlation & Observability", () => 
       expect(correlation.exactHashes).toEqual(["hash-step-1", "hash-step-2"]);
       expect(correlation.stepRequestMap).toEqual({ 1: "af-req-1", 2: "af-req-2" });
       expect(correlation.stepHashMap).toEqual({ 1: "hash-step-1", 2: "hash-step-2" });
-    });
-
-    it("delegates lookupGatewayTraceByHash to gatewayClient.get", async () => {
-      const calls: string[] = [];
-      const fakeGateway: any = {
-        get: async (path: string) => {
-          calls.push(path);
-          return { id: "trace-row-1", hash: "hash-abc" };
-        },
-      };
-
-      const res = await lookupGatewayTraceByHash(fakeGateway, "hash-abc");
-      expect(res).toEqual({ id: "trace-row-1", hash: "hash-abc" });
-      expect(calls).toEqual(["/api/v1/gateway-requests/by-hash/hash-abc"]);
     });
   });
 
@@ -226,7 +208,7 @@ describe("Milestone 3 (M3) — Run Tracing, Correlation & Observability", () => 
 
       await tracer.recordRun({
         runId: "run-ok-1",
-        agent: "gateway",
+        agent: "gmail-assistant",
         startedAt: new Date().toISOString(),
         finishedAt: new Date().toISOString(),
         durationMs: 100,
@@ -241,7 +223,7 @@ describe("Milestone 3 (M3) — Run Tracing, Correlation & Observability", () => 
 
       await tracer.recordRun({
         runId: "run-fail-1",
-        agent: "gateway",
+        agent: "gmail-assistant",
         startedAt: new Date().toISOString(),
         finishedAt: new Date().toISOString(),
         durationMs: 250,
@@ -270,8 +252,8 @@ describe("Milestone 3 (M3) — Run Tracing, Correlation & Observability", () => 
         events: [],
       });
 
-      const gatewayRuns = await tracer.listRuns({ agent: "gateway" });
-      expect(gatewayRuns).toHaveLength(2);
+      const gmailRuns = await tracer.listRuns({ agent: "gmail-assistant" });
+      expect(gmailRuns).toHaveLength(3);
 
       const failedRuns = await tracer.listRuns({ status: "failed" });
       expect(failedRuns).toHaveLength(1);
@@ -281,8 +263,7 @@ describe("Milestone 3 (M3) — Run Tracing, Correlation & Observability", () => 
       expect(stats.totalRuns).toBe(3);
       expect(stats.successfulRuns).toBe(2);
       expect(stats.failedRuns).toBe(1);
-      expect(stats.runsByAgent["gateway"]).toBe(2);
-      expect(stats.runsByAgent["gmail-assistant"]).toBe(1);
+      expect(stats.runsByAgent["gmail-assistant"]).toBe(3);
     });
 
     it("writes to JSONL and can reload records via loadFromFile", async () => {
@@ -290,7 +271,7 @@ describe("Milestone 3 (M3) — Run Tracing, Correlation & Observability", () => 
 
       await tracer.recordRun({
         runId: "persistent-run-1",
-        agent: "gateway",
+        agent: "gmail-assistant",
         startedAt: new Date().toISOString(),
         finishedAt: new Date().toISOString(),
         durationMs: 120,

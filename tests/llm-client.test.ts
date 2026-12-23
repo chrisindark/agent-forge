@@ -16,18 +16,35 @@ const baseCompletion = {
   usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
 };
 
-function makeClient(fetchImpl: typeof fetch, extraBody?: Record<string, unknown>): LlmClient {
+function makeClient(
+  fetchImpl: typeof fetch,
+  extraBody?: Record<string, unknown>,
+  opts?: Partial<ConstructorParameters<typeof LlmClient>[0]>,
+): LlmClient {
   return new LlmClient({
     baseUrl: "http://localhost:8000",
     apiKey: "eg_test",
-    extraBody: { service_name: "groq", ...extraBody },
+    extraBody: { service_name: "groq", ...(extraBody ?? {}) },
     fetchImpl,
+    ...(opts ?? {}),
   });
 }
 
 const messages: Message[] = [{ role: "user", content: "hi" }];
 
 describe("LlmClient.chat", () => {
+  it("aborts before issuing a request when the signal is already aborted", async () => {
+    const fetchImpl = vi.fn(async () => completion(baseCompletion)) as unknown as typeof fetch;
+    const client = makeClient(fetchImpl);
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      client.chat({ model: "openai/gpt-oss-20b", messages }, controller.signal),
+    ).rejects.toThrow(/aborted/i);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("sends the SPEC §6 body with X-API-Key and a per-call X-Request-ID", async () => {
     const fetchImpl = vi.fn(async () => completion(baseCompletion)) as unknown as typeof fetch;
     const client = makeClient(fetchImpl);
@@ -36,7 +53,7 @@ describe("LlmClient.chat", () => {
 
     const [url, init] = (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock
       .calls[0]!;
-    expect(url).toBe("http://localhost:8000/api/v1/chat/completions");
+    expect(url).toBe("http://localhost:8000/v1/chat/completions");
     const headers = init.headers as Record<string, string>;
     expect(headers["X-API-Key"]).toBe("eg_test");
     expect(headers["X-Request-ID"]).toMatch(/^af-/);
@@ -108,7 +125,7 @@ describe("LlmClient.chat", () => {
               message: {
                 role: "assistant",
                 content: null,
-                reasoning_content: "thinking...", // gateway-only field: dropped
+                reasoning_content: "thinking...", // provider-only field: dropped
                 tool_calls: [
                   {
                     id: "call_1",
@@ -194,5 +211,48 @@ describe("LlmClient.chat", () => {
       completion({ model: "m", choices: baseCompletion.choices })) as unknown as typeof fetch;
     const resp = await makeClient(fetchImpl).chat({ model: "m", messages });
     expect(resp.usage).toEqual({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
+  });
+
+  it("supports Ollama-style OpenAI endpoint without auth header", async () => {
+    const fetchImpl = vi.fn(async () => completion(baseCompletion)) as unknown as typeof fetch;
+    const client = makeClient(fetchImpl, undefined, {
+      baseUrl: "http://127.0.0.1:11434",
+      apiKey: "",
+      authType: "none",
+      chatCompletionsPath: "/v1/chat/completions",
+      extraBody: undefined,
+    });
+
+    await client.chat({ model: "qwen2.5:3b", messages });
+
+    const [url, init] = (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock
+      .calls[0]!;
+    expect(url).toBe("http://127.0.0.1:11434/v1/chat/completions");
+    const headers = init.headers as Record<string, string>;
+    expect(headers["X-API-Key"]).toBeUndefined();
+    expect(headers["Authorization"]).toBeUndefined();
+    const body = JSON.parse(init.body as string);
+    expect(body.model).toBe("qwen2.5:3b");
+    expect(body).not.toHaveProperty("service_name");
+  });
+
+  it("supports HF-style bearer auth and /v1/chat/completions path", async () => {
+    const fetchImpl = vi.fn(async () => completion(baseCompletion)) as unknown as typeof fetch;
+    const client = makeClient(fetchImpl, undefined, {
+      baseUrl: "https://example.endpoints.huggingface.cloud",
+      apiKey: "hf_test",
+      authType: "bearer",
+      chatCompletionsPath: "/v1/chat/completions",
+      extraBody: undefined,
+    });
+
+    await client.chat({ model: "Qwen/Qwen2.5-3B-Instruct", messages });
+
+    const [url, init] = (fetchImpl as unknown as { mock: { calls: [string, RequestInit][] } }).mock
+      .calls[0]!;
+    expect(url).toBe("https://example.endpoints.huggingface.cloud/v1/chat/completions");
+    const headers = init.headers as Record<string, string>;
+    expect(headers["Authorization"]).toBe("Bearer hf_test");
+    expect(headers["X-API-Key"]).toBeUndefined();
   });
 });

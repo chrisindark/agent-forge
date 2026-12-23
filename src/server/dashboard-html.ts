@@ -88,10 +88,10 @@ export function renderStudioHtml(): string {
         <span class="font-mono text-slate-400">Model:</span>
         <span id="model-name" class="font-semibold text-slate-200">Loading...</span>
       </div>
-      <div id="status-gateway" class="flex items-center space-x-1.5 bg-slate-800/80 border border-slate-700/60 px-2.5 py-1 rounded-md text-slate-300">
-        <span id="gateway-dot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
-        <span class="font-mono text-slate-400">Gateway:</span>
-        <span id="gateway-status" class="font-semibold text-slate-200">Checking...</span>
+      <div id="status-llm" class="flex items-center space-x-1.5 bg-slate-800/80 border border-slate-700/60 px-2.5 py-1 rounded-md text-slate-300">
+        <span id="llm-dot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+        <span class="font-mono text-slate-400">LLM endpoint:</span>
+        <span id="llm-status" class="font-semibold text-slate-200">Checking...</span>
       </div>
     </div>
   </header>
@@ -877,9 +877,9 @@ export function renderStudioHtml(): string {
           updateAccountDisplay();
         }
 
-        const gwDot = document.getElementById('gateway-dot');
-        const gwStatus = document.getElementById('gateway-status');
-        if (data.gatewayHealthy) {
+        const gwDot = document.getElementById('llm-dot');
+        const gwStatus = document.getElementById('llm-status');
+        if (data.llmHealthy) {
           gwDot.className = 'w-2 h-2 rounded-full bg-emerald-400';
           gwStatus.textContent = 'Healthy';
         } else {
@@ -1472,7 +1472,7 @@ export function renderStudioHtml(): string {
             '<div><div class="text-[10px] text-slate-500 uppercase">Total Tokens</div><div class="font-mono text-emerald-400 mt-0.5">' + (r.usage?.total_tokens || 0).toLocaleString() + '</div></div>' +
           '</div>' +
           '<div>' +
-            '<h4 class="font-semibold text-xs text-slate-200 mb-2">LLM Invocations &amp; Gateway Cache (' + llmCalls.length + ')</h4>' +
+            '<h4 class="font-semibold text-xs text-slate-200 mb-2">LLM Invocations &amp; LLM endpoint Cache (' + llmCalls.length + ')</h4>' +
             '<div class="space-y-2">' +
               (llmCalls.length > 0 
                 ? llmCalls.map((llm, idx) => 

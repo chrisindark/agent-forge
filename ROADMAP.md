@@ -4,7 +4,7 @@ Single source of truth for shipped work, active priorities, and the path to a pu
 
 **Status legend:** ✅ done · 🟨 partial · ⬜ not started
 
-**Verification baseline (current):** `npm run typecheck && npm test && npm run build && npm run docs:check && npm run lint && npm run format:check` — 303 tests / 22 files passing (2026-12-16, hermetic; no live gateway/Gmail smoke).
+**Verification baseline (current):** `npm run typecheck && npm test && npm run build && npm run docs:check && npm run lint && npm run format:check` — hermetic (no live LLM/Gmail smoke).
 
 **Product direction (locked for planning):** v1 is a **server-backed, approval-gated Gmail triage assistant** (classify, label, review, approve, undo). No auto-send/forward/delete. The Android app is a **client/control plane**; triage runs on a hosted backend.
 
@@ -14,9 +14,9 @@ Single source of truth for shipped work, active priorities, and the path to a pu
 
 | Milestone | Status | Evidence / notes |
 | --- | --- | --- |
-| M0 — scaffold (config, ToolRegistry/Executor, GatewayClient, `gateway_health`, hermetic tests) | ✅ | 2026-10-18 |
+| M0 — scaffold (config, ToolRegistry/Executor, LLM client base, hermetic tests) | ✅ | 2026-10-18 |
 | M1 — LLM client + agent loop (request IDs, model read-back, cache info, no streaming) | ✅ | 2026-10-18 |
-| M2 — gateway diagnostics catalog (9 read-only tools, bound via `createGatewayDiagnosticTools`) | ✅ | `src/tools/gateway/*` |
+| M2 — (removed) gateway-specific diagnostics catalog | ✅ | removed in favor of provider-agnostic LLM integration |
 | M3 — run tracing + storage (JSONL RunTracer, cost/correlation, `inspect:runs`, tenant SQLite) | ✅ | `src/core/tracing/*`, `scripts/inspect-runs.ts` |
 | M4 — evals + CI (trajectory fixtures, eval runner, CI/coverage/secret/dependency gates) | ✅ | `.github/workflows/ci.yml`, `src/evals/*` |
 | M5 — hardening (budgets, 429/402 handling, mutation budget + approval gate, prompt-injection red-team suite) | 🟨 | Guards/gates/red-team shipped; streaming, full circuit breaker, and fail-closed-by-default wiring remain (see Phase 1) |
@@ -48,29 +48,33 @@ Goal: a stranger cannot access another account, no mutation happens without expl
   - [x] Daemon/scheduler/Studio/CLI apply paths pass explicit operator approval+budget only for intentional non-dry-run actions; dry-run remains default.
   - [x] Tests: unapproved mutating tool call rejected; no handler configured => denied (fail-closed).
 
-- [ ] **P0.2 Server-side tenant binding & authorization**
-  - [ ] Derive tenant/account from authenticated session only; ignore client-supplied `tenantId`/`accountId` for authorization decisions.
-  - [ ] Per-user authorization check on every record/run/approve/rollback/scheduler endpoint.
-  - [ ] Studio shared-token mode clearly documented as local-admin only; public mode requires real identity.
-  - [ ] Tests: cross-tenant read/write/approve attempts denied.
+- [x] **P0.2 Server-side tenant binding & authorization**
+  - [x] Derive tenant/account from authenticated session only; ignore client-supplied `tenantId`/`accountId` for authorization decisions.
+  - [x] Per-user authorization check on every record/run/approve/rollback/scheduler endpoint.
+  - [x] Studio shared-token mode clearly documented as local-admin only; public mode requires real identity.
+  - [x] Tests: cross-tenant read/write/approve attempts denied.
+  - Local enforcement: `StudioPrincipal`/`StudioAuthenticator` (`StudioServerOptions.authenticator`), per-route tenant authorization, admin-only global traces/scheduler. Supabase JWT verification + hosted tenant resolution wiring remains Phase 2.
 
-- [ ] **P0.3 Credential protection**
-  - [ ] Encrypt Gmail OAuth refresh/access tokens at rest (envelope encryption/KMS or OS secret store abstraction); no plaintext JSON in production mode.
-  - [ ] Token refresh/revocation/error handling; least-privilege scopes.
-  - [ ] Disconnect flow revokes/deletes tokens and purges tenant data (SQLite, run events, checkpoints, cached profile) with audit record.
-  - [ ] Secret redaction pass for logs/run records/events/errors.
+- [x] **P0.3 Credential protection**
+  - [x] Encrypt Gmail OAuth refresh/access tokens at rest (envelope encryption/KMS or OS secret store abstraction); no plaintext JSON in production mode.
+  - [x] Token refresh/revocation/error handling; least-privilege scopes.
+  - [x] Disconnect flow revokes/deletes tokens and purges tenant data (SQLite, run events, checkpoints, cached profile) with audit record.
+  - [x] Secret redaction pass for logs/run records/events/errors.
+  - Implementation: AES-256-GCM `enc:v1:` envelopes (`src/tools/gmail/token-cipher.ts`, injectable `TokenCipher`), `GMAIL_TOKEN_ENCRYPTION_KEY` required under `NODE_ENV=production`, local 0600 key file fallback, legacy plaintext auto-migration, atomic 0600 saves; rotated access/refresh tokens persisted from `GmailClient` refresh; `invalid_grant` is fatal; disconnect calls Google revocation (best-effort), deletes the encrypted record, drops the tenant DB (records/runs/events/checkpoints), and appends a redacted `data/audit.jsonl` entry; scopes reduced to `gmail.modify` only. Follow-ups: KMS/OS-keychain adapter + key rotation, env `.env` bootstrap token cleanup UX, global `data/runs.jsonl` tenant purge, full audit surface in P0.4, read-only `gmail.readonly` beta mode in P0.5.
 
-- [ ] **P0.4 Public-safety defaults**
-  - [ ] Rate limits per user/IP/account/action class; abuse guard on auth/connect endpoints.
-  - [ ] Per-user LLM/Gmail quota + daily/monthly cost budget; hard stop with user-visible state.
-  - [ ] Event/run retention policy on by default (configurable); deletion job.
-  - [ ] Audit log for every mutating action (who/when/what/why/result).
+- [x] **P0.4 Public-safety defaults**
+  - [x] Rate limits per user/IP/account/action class; abuse guard on auth/connect endpoints.
+  - [x] Per-user LLM/Gmail quota + daily/monthly cost budget; hard stop with user-visible state.
+  - [x] Event/run retention policy on by default (configurable); deletion job.
+  - [x] Audit log for every mutating action (who/when/what/why/result).
+  - Implementation: sliding-window `RateLimiter` (`src/server/rate-limiter.ts`) with IP auth/action guard, per-user and per-account buckets, default rules, `429` + `Retry-After`; per-user `UsageLedger` (`src/core/usage-ledger.ts`, `data/usage.json` 0600) for daily/monthly LLM tokens, cost USD, and Gmail API calls with pre-run `402 budget_exceeded`, mid-run batch checks (`onUsage`/`checkBudget` hooks), per-Gmail-request quota enforcement, and `GET /api/usage` + `/api/status.usage`; retention defaults 30d events / 90d runs (including `data/runs.jsonl`) pruned on startup, every 6h, and via admin `POST /api/maintenance/retention`; request-scoped audit middleware records every mutating route attempt (success/error/denied/rate-limited) with ts/action/actor/ip/tenant/account/reason/result. Follow-ups: hosted Redis/Supabase-backed limiter + ledger (multi-instance), dashboard budget meters, tamper-evident audit storage.
 
-- [ ] **P0.5 OAuth & scope readiness**
-  - [ ] HTTPS redirect URIs on real domain(s); remove localhost-only assumption from product flow.
-  - [ ] PKCE for mobile/public clients; confidential-client flow for backend.
-  - [ ] Scope minimization plan (`gmail.readonly` for read-only beta vs `gmail.modify`/labels as needed); document why each scope is required.
-  - [ ] Google OAuth consent-screen verification checklist (privacy policy, terms, homepage, demo video, scope justification, test users).
+- [x] **P0.5 OAuth & scope readiness**
+  - [x] HTTPS redirect URIs on real domain(s); remove localhost-only assumption from product flow.
+  - [x] PKCE for mobile/public clients; confidential-client flow for backend.
+  - [x] Scope minimization plan (`gmail.readonly` for read-only beta vs `gmail.modify`/labels as needed); document why each scope is required.
+  - [x] Google OAuth consent-screen verification checklist (privacy policy, terms, homepage, demo video, scope justification, test users).
+  - Implementation: `src/tools/gmail/oauth.ts` validates redirect URIs (HTTPS required for non-loopback, `/auth/google/callback` path, no fragments/userinfo), generates PKCE S256 pairs, builds auth URLs with `state`/PKCE/scope profile, and builds token-exchange bodies for `confidential` (client secret) or `public` (PKCE-only, no secret) clients; Studio uses `GMAIL_REDIRECT_URI`/`StudioServerOptions.redirectUri` (required on non-loopback), stores the verifier with the single-use state, and exchanges codes with `code_verifier`; the CLI supports PKCE public or confidential clients and loopback redirects; `GMAIL_OAUTH_SCOPE_PROFILE=readonly` requests `gmail.readonly`, removes mutating tools, and blocks non-dry-run cleanup/approve/rollback/scheduler. Full plan + consent-screen checklist in `docs/oauth-setup.md`. Follow-ups: submit Google verification/CASA, shared pending-state store for multi-instance OAuth callbacks, native mobile deep-link client.
 
 ---
 
@@ -86,13 +90,14 @@ Goal: one user can safely triage real Gmail locally with clear manual controls.
   - [x] Rerun same window; dedup prevents duplicate processing/mutations.
   - [x] Document exact commands/UI steps in `docs/manual-triage-e2e.md`.
 
-- [ ] **L3 LLM config for local + HF-compatible endpoint**
-  - [ ] Confirm `LlmClient` works with Ollama OpenAI-compatible endpoint and HF OpenAI-compatible endpoint.
-  - [ ] Env-driven provider/model/base URL/key/timeout/max_tokens; update `.env.example` and docs.
+- [x] **L3 LLM config for local + HF-compatible endpoint**
+  - [x] `LlmClient` supports OpenAI-compatible endpoints (Ollama no-auth, bearer HF/OpenAI/vLLM/LM Studio, optional x-api-key gateways) via env config.
+  - [x] Env-driven base URL/key/auth/path/timeout/model/provider; `.env.example` + config docs updated.
 
 - [ ] **L4 Model eval gate**
-  - [ ] Run classification/trajectory evals on local `qwen2.5:3b` and chosen HF 3B model.
-  - [ ] Lock prompt/schema on regressions.
+  - [x] Eval harness ready for local/HF model runs (`npm run eval:trajectories` deterministic; `npm run eval -- --json --out=...` live classification report). Runbook: `docs/evals/README.md`.
+  - [ ] Run live classification eval on local `qwen2.5:3b` and chosen HF 3B endpoint; record baseline reports.
+  - [ ] Lock prompt/schema on regressions (safety/injection must stay green).
 
 - [ ] **L5 Gmail scope minimization**
   - [ ] Keep only scopes needed for triage/label/approve/undo; document each scope.
@@ -107,8 +112,8 @@ Goal: one user can safely triage real Gmail locally with clear manual controls.
 - [ ] **L8 Dockerized Postgres test**
   - [ ] Add Postgres-backed store implementation + migration + integration tests proving parity with SQLite.
 
-- [ ] **L9 Supabase-ready auth boundary (design, then implement)**
-  - [ ] Define user/session -> tenant mapping; no client-supplied tenant trusted.
+- [ ] **L9 Supabase-ready auth boundary (design, then implement)** — boundary shipped (`StudioPrincipal` / `StudioAuthenticator` + per-route tenant checks); Supabase Auth/JWT resolver implementation remains Phase 2.
+  - [x] Define user/session -> tenant mapping; no client-supplied tenant trusted.
 
 ---
 

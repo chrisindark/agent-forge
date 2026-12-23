@@ -9,15 +9,15 @@
 
 ```bash
 npm install
-cp .env.example .env      # set GATEWAY_API_KEY when you need live runs
-npm test                  # hermetic; works with no gateway at all
+cp .env.example .env      # set LLM_BASE_URL / LLM_AUTH_TYPE / LLM_API_KEY for live runs
+npm test                  # hermetic; works with no endpoint at all
 ```
 
 ## Scripts
 
 | Command | What it does | Needs gateway? |
 | --- | --- | --- |
-| `npm run typecheck` | `tsc -p tsconfig.json` over `src`, `tests`, `vitest.config.ts` — type-only, `noEmit` | no |
+| `npm run typecheck` | `tsc -p tsconfig.json` over `src`, `tests`, `scripts`, `vitest.config.ts` — type-only, `noEmit` | no |
 | `npm test` | `vitest run` (23 files / 307 tests, hermetic) | no |
 | `npm run test:watch` | vitest in watch mode | no |
 | `npm run test:coverage` | vitest with `@vitest/coverage-v8` | no |

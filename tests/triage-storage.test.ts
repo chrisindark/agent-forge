@@ -62,6 +62,98 @@ function runTriageStoreTestSuite(name: string, storeFactory: () => TriageStore) 
       await store.close();
     });
 
+    it("treats failed records as retryable until a later attempt succeeds", async () => {
+      const store = storeFactory();
+      await store.init();
+
+      await store.recordBatch([
+        {
+          ...makeSampleRecord("personal", "msg-failed"),
+          status: "failed",
+          error: "transient Gmail error",
+        },
+      ]);
+
+      expect(await store.isProcessed("personal", "msg-failed")).toBe(false);
+      expect(await store.filterUnprocessed("personal", ["msg-failed"])).toEqual(["msg-failed"]);
+
+      await store.recordBatch([
+        {
+          ...makeSampleRecord("personal", "msg-failed"),
+          subject: "Retried subject",
+          status: "applied",
+          error: undefined,
+        },
+      ]);
+
+      expect(await store.isProcessed("personal", "msg-failed")).toBe(true);
+      expect(await store.filterUnprocessed("personal", ["msg-failed"])).toEqual([]);
+      expect((await store.getRecord("personal", "msg-failed"))?.subject).toBe("Retried subject");
+
+      await store.close();
+    });
+
+    it("drops all data for one tenant on purge without touching other tenants", async () => {
+      const store = storeFactory();
+      await store.init();
+      if (!store.dropTenant) {
+        await store.close();
+        return;
+      }
+
+      const now = new Date().toISOString();
+      await store.recordBatch([
+        makeSampleRecord("personal", "msg-drop-a"),
+        makeSampleRecord("work", "msg-drop-b"),
+      ]);
+      store.saveCheckpoint({
+        tenantId: "personal",
+        query: "label:INBOX",
+        totalProcessed: 1,
+        updatedAt: now,
+      });
+      store.recordRun?.({
+        runId: "run-drop",
+        tenantId: "personal",
+        command: "cleanupInbox",
+        dryRun: true,
+        allowArchiving: false,
+        totalScanned: 1,
+        totalProcessed: 1,
+        totalSkipped: 0,
+        status: "completed",
+        startedAt: now,
+      });
+      store.appendEvents?.("personal", [
+        {
+          eventId: "run-drop:0",
+          runId: "run-drop",
+          seq: 0,
+          ts: now,
+          level: "info",
+          source: "gmail",
+          type: "run.started",
+          tenantId: "personal",
+          data: {},
+        },
+      ]);
+
+      await store.dropTenant("personal");
+
+      expect(await store.getRecord("personal", "msg-drop-a")).toBeUndefined();
+      expect(await store.getStats("personal")).toMatchObject({
+        totalRecorded: 0,
+      });
+      expect(await store.getCheckpoint("personal", "label:INBOX")).toBeUndefined();
+      expect(await store.getRun?.("personal", "run-drop")).toBeUndefined();
+      expect(await store.listEvents?.("personal", "run-drop")).toEqual([]);
+
+      // Other tenants survive.
+      expect(await store.getRecord("work", "msg-drop-b")).toBeDefined();
+
+      await store.close();
+    });
+
     it("strictly isolates tenants (tenant A cannot see tenant B data)", async () => {
       const store = storeFactory();
       await store.init();
@@ -476,6 +568,30 @@ describe("SqliteTriageStore: retention & orphan reaping", () => {
     expect(store.pruneEvents("personal", cutoff)).toBe(0);
   });
 
+  it("pruneRuns deletes only old run summaries for one tenant", () => {
+    const cutoff = "2026-11-13T00:00:00.000Z";
+    seedRun("prune-run-old", "completed", "2026-11-01T00:00:00.000Z");
+    seedRun("prune-run-fresh", "completed", "2026-11-14T00:00:00.000Z");
+    store.recordRun?.({
+      runId: "prune-run-other-tenant",
+      tenantId: "work",
+      command: "cleanupInbox",
+      dryRun: true,
+      allowArchiving: false,
+      totalScanned: 0,
+      totalProcessed: 0,
+      totalSkipped: 0,
+      status: "completed",
+      startedAt: "2026-11-01T00:00:00.000Z",
+    });
+
+    expect(store.pruneRuns?.("personal", cutoff)).toBe(1);
+    expect(store.getRun?.("personal", "prune-run-old")).toBeUndefined();
+    expect(store.getRun?.("personal", "prune-run-fresh")).toBeDefined();
+    expect(store.getRun?.("work", "prune-run-other-tenant")).toBeDefined();
+    expect(store.pruneRuns?.("personal", cutoff)).toBe(0);
+  });
+
   it("detects and reaps orphaned runs without touching fresh or finished runs", () => {
     const cutoff = new Date(Date.now() - 6 * 3_600_000).toISOString();
     const staleStarted = new Date(Date.now() - 24 * 3_600_000).toISOString();
@@ -502,6 +618,26 @@ describe("SqliteTriageStore: retention & orphan reaping", () => {
     expect(store.getRun("personal", "orphan-fresh")?.status).toBe("running");
     expect(store.getRun("personal", "orphan-done")?.status).toBe("completed");
     expect(store.reapOrphanRuns("personal", cutoff)).toEqual([]);
+  });
+});
+
+describe("SqliteTriageStore: rejects unsafe tenant identifiers", () => {
+  it("refuses path traversal tenant IDs before touching the filesystem", () => {
+    const store = new SqliteTriageStore({ dbPath: ":memory:" });
+    store.init();
+
+    expect(() => store.getStats("../escape")).toThrow(/Invalid tenant identifier/i);
+    expect(() => store.isProcessed("../../etc", "msg-1")).toThrow(/Invalid tenant identifier/i);
+    expect(() =>
+      store.saveCheckpoint({
+        tenantId: "a/b",
+        query: "label:INBOX",
+        totalProcessed: 0,
+        updatedAt: new Date().toISOString(),
+      }),
+    ).toThrow(/Invalid tenant identifier/i);
+
+    store.close();
   });
 });
 

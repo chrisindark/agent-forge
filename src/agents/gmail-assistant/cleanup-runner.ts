@@ -9,6 +9,7 @@
 import type { TokenUsage, ToolApprovalHandler } from "../../core/types.js";
 import { emptyUsage, addUsage } from "../../core/types.js";
 import { EventPublisher } from "../../core/tracing/events.js";
+import { redactText } from "../../core/redact.js";
 import { ToolExecutor } from "../../core/tools/executor.js";
 import { ToolRegistry } from "../../core/tools/registry.js";
 import {
@@ -251,13 +252,21 @@ export async function runInboxCleanup(
     !dryRun && !allowMutations
       ? "Mutating label action blocked: explicit approval handler and mutation budget are required (fail-closed)."
       : undefined;
+  let blockedMutations = 0;
 
   let lastClassifierCallTime = 0;
   let fatalAuthError: string | undefined;
+  let budgetStopError: string | undefined;
 
   // 2. Batch Loop
   while (totalProcessed < maxTotal) {
     if (runOpts?.signal?.aborted) break;
+    const budgetError = await runOpts?.checkBudget?.();
+    if (budgetError) {
+      budgetStopError = redactText(budgetError);
+      publisher.warn("budget.exceeded", { error: budgetStopError });
+      break;
+    }
 
     const remainingQuota = maxTotal - totalProcessed;
     const currentBatchLimit = Math.min(batchSize, remainingQuota);
@@ -339,16 +348,23 @@ export async function runInboxCleanup(
     const unprocessedMessages = messages.filter((m) => unprocessedSet.has(m.id));
 
     const details: GmailMessageDetail[] = [];
+    const detailErrors = new Map<string, string>();
     for (const msg of unprocessedMessages) {
       if (runOpts?.signal?.aborted) break;
       try {
         const detail = await gmailClient.getMessage(msg.id, { format: "full" }, runOpts?.signal);
         details.push(detail);
       } catch (err) {
+        const errMsg = redactText(err instanceof Error ? err.message : String(err));
         publisher.warn("email.fetch_failed", {
           messageId: msg.id,
-          error: err instanceof Error ? err.message : String(err),
+          error: errMsg,
         });
+        if (err instanceof GmailError && err.fatal) {
+          fatalAuthError = errMsg;
+          break;
+        }
+        detailErrors.set(msg.id, `Unable to retrieve message content: ${errMsg}`);
         details.push({
           id: msg.id,
           threadId: msg.threadId,
@@ -357,6 +373,7 @@ export async function runInboxCleanup(
         });
       }
     }
+    if (fatalAuthError) break;
 
     // 5. Invoke model classification for the unprocessed batch with rate pacing & exponential backoff
     const threadsToClassify: ThreadInputForClassification[] = details.map((d) => ({
@@ -394,6 +411,7 @@ export async function runInboxCleanup(
         tenantId,
       });
       cumulativeUsage = addUsage(cumulativeUsage, classRes.usage);
+      await runOpts?.onUsage?.(classRes.usage, { runId, tenantId });
 
       if (classRes.ok) {
         break;
@@ -421,7 +439,9 @@ export async function runInboxCleanup(
     }
 
     if (!classRes || !classRes.ok) {
-      const errorMsg = classRes?.error || "Model classification failed during cleanup batch";
+      const errorMsg = redactText(
+        classRes?.error || "Model classification failed during cleanup batch",
+      );
       if (store.recordRun) {
         await store.recordRun({
           runId,
@@ -501,12 +521,12 @@ export async function runInboxCleanup(
 
       let appliedLabelIds: string[] | undefined;
       let removedLabelIds: string[] | undefined;
-      let error: string | undefined;
+      let error: string | undefined = detailErrors.get(detail.id);
 
       const hasLabelsToApply = policy.labelsToApply.length > 0;
       const hasLabelsToRemove = policy.labelsToRemove.length > 0;
 
-      if (!dryRun && labelManager && (hasLabelsToApply || hasLabelsToRemove)) {
+      if (!error && !dryRun && labelManager && (hasLabelsToApply || hasLabelsToRemove)) {
         const existingIds = new Set(detail.labelIds ?? []);
 
         const resolveIds = async (names: string[], autoCreate: boolean): Promise<string[]> => {
@@ -543,6 +563,7 @@ export async function runInboxCleanup(
         try {
           if (mutationBlockReason) {
             error = mutationBlockReason;
+            blockedMutations++;
           } else {
             const targetAddLabelIds = hasLabelsToApply
               ? (await resolveIds(policy.labelsToApply, true)).filter((id) => !existingIds.has(id))
@@ -571,7 +592,7 @@ export async function runInboxCleanup(
                 { runId, signal: runOpts?.signal },
               );
               if (!outcome.ok) {
-                error = outcome.error?.message ?? "Label application failed";
+                error = redactText(outcome.error?.message ?? "Label application failed");
               } else {
                 appliedLabelIds = targetAddLabelIds;
                 removedLabelIds = targetRemoveLabelIds;
@@ -582,8 +603,8 @@ export async function runInboxCleanup(
             }
           }
         } catch (err) {
-          error = err instanceof Error ? err.message : String(err);
-          if (err instanceof GmailError && (err.status === 401 || err.status === 403)) {
+          error = redactText(err instanceof Error ? err.message : String(err));
+          if (err instanceof GmailError && err.fatal) {
             fatalAuthError = error;
           }
         }
@@ -636,7 +657,7 @@ export async function runInboxCleanup(
               ? policy.labelsToRemove
               : [],
         retainedInInbox: policy.keepInInbox,
-        status: dryRun ? "dry_run" : error ? "failed" : "applied",
+        status: error ? "failed" : dryRun ? "dry_run" : "applied",
         processedAt: new Date().toISOString(),
         error,
       });
@@ -696,6 +717,12 @@ export async function runInboxCleanup(
     }
   }
 
+  const mutationBlockedError =
+    blockedMutations > 0
+      ? `Mutating label actions were blocked for ${blockedMutations} message(s): explicit approval handler and mutation budget are required (fail-closed).`
+      : undefined;
+  const failureError = fatalAuthError ?? mutationBlockedError ?? budgetStopError;
+
   if (store.recordRun) {
     await store.recordRun({
       runId,
@@ -707,8 +734,8 @@ export async function runInboxCleanup(
       totalScanned,
       totalProcessed,
       totalSkipped,
-      status: fatalAuthError ? "failed" : "completed",
-      error: fatalAuthError,
+      status: failureError ? "failed" : "completed",
+      error: failureError,
       startedAt: new Date(startedAt).toISOString(),
       finishedAt: new Date().toISOString(),
       durationMs: Date.now() - startedAt,
@@ -717,7 +744,7 @@ export async function runInboxCleanup(
     });
   }
 
-  if (fatalAuthError) {
+  if (failureError) {
     publisher.error("run.finished", {
       ok: false,
       dryRun,
@@ -725,7 +752,7 @@ export async function runInboxCleanup(
       totalSkipped,
       totalProcessed,
       batchesRun,
-      error: fatalAuthError,
+      error: failureError,
       usage: cumulativeUsage,
     });
 
@@ -745,7 +772,7 @@ export async function runInboxCleanup(
       durationMs: Date.now() - startedAt,
       usage: cumulativeUsage,
       checkpointSaved: true,
-      error: fatalAuthError,
+      error: failureError,
     };
   }
 

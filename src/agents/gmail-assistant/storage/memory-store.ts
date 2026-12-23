@@ -22,11 +22,15 @@ export class MemoryTriageStore implements TriageStore {
   init(): void {}
 
   isProcessed(tenantId: string, messageId: string): boolean {
-    return this.records.has(`${tenantId}:${messageId}`);
+    const rec = this.records.get(`${tenantId}:${messageId}`);
+    return rec !== undefined && rec.status !== "failed";
   }
 
   filterUnprocessed(tenantId: string, messageIds: string[]): string[] {
-    return messageIds.filter((id) => !this.records.has(`${tenantId}:${id}`));
+    return messageIds.filter((id) => {
+      const rec = this.records.get(`${tenantId}:${id}`);
+      return !rec || rec.status === "failed";
+    });
   }
 
   recordBatch(records: TriageRecord[]): void {
@@ -187,6 +191,36 @@ export class MemoryTriageStore implements TriageStore {
       )
       .sort((a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime() || a.seq - b.seq)
       .slice(0, limit);
+  }
+
+  pruneRuns(tenantId: string, olderThanIso: string): number {
+    const cutoffMs = new Date(olderThanIso).getTime();
+    let removed = 0;
+    for (const [key, run] of Array.from(this.runs.entries())) {
+      if (run.tenantId !== tenantId || run.status === "running") continue;
+      const started = new Date(run.startedAt).getTime();
+      if (!Number.isNaN(started) && started < cutoffMs) {
+        this.runs.delete(key);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  dropTenant(tenantId: string): void {
+    const prefix = `${tenantId}:`;
+    for (const key of Array.from(this.records.keys())) {
+      if (key.startsWith(prefix)) this.records.delete(key);
+    }
+    for (const key of Array.from(this.checkpoints.keys())) {
+      if (key.startsWith(prefix)) this.checkpoints.delete(key);
+    }
+    for (const key of Array.from(this.runs.keys())) {
+      if (key.startsWith(prefix)) this.runs.delete(key);
+    }
+    for (const [eventId, event] of Array.from(this.events.entries())) {
+      if (event.tenantId === tenantId) this.events.delete(eventId);
+    }
   }
 
   close(): void {
