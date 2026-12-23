@@ -1,36 +1,34 @@
 # Authentication
 
-How the harness identifies itself to Echo Gate, and how identity is scoped.
+How the harness authenticates to an OpenAI-compatible LLM endpoint, and how
+identity is scoped.
 
-## The one authenticator: `X-API-Key`
+## LLM endpoint auth: `LLM_AUTH_TYPE`
 
-`GatewayClient` sends `X-API-Key: <GATEWAY_API_KEY>` on **every** request
-(chat completions, health checks). The gateway resolves the key → tenant +
-user and applies Postgres RLS. All trace/analytics reads are tenant-scoped by
-the server: the agent sees only its own tenant's rows (SPEC §14).
+`LlmClient` talks to `LLM_BASE_URL` + `LLM_CHAT_COMPLETIONS_PATH` and sends the
+credential configured by `LLM_AUTH_TYPE`:
 
-- Key format: `eg_...` (tenant-scoped key from `POST /api/v1/admin/api-keys/`).
-- The **admin key** (`agent-forge-m1` with `admin:*`) was used only to mint the
-  tenant key during provisioning; it must never be set as `GATEWAY_API_KEY`.
-- Missing/empty key is a `ConfigError` at load time — fail closed, no run
-  starts.
+- `none` (default, for local endpoints such as Ollama) — no auth header.
+- `x-api-key` — `X-API-Key: <LLM_API_KEY>`.
+- `bearer` — `Authorization: Bearer <LLM_API_KEY>`.
 
-## The body-identity override trap (M1 finding — important)
+When `LLM_AUTH_TYPE` is not `none`, a missing `LLM_API_KEY` (or the legacy
+`GATEWAY_API_KEY` alias) is a `ConfigError` at load time — fail closed, no run
+starts. `LLM_SEND_SERVICE_NAME=auto` sends `service_name` only when the auth
+type is `x-api-key`; it can be forced on/off explicitly.
 
-Echo Gate lets the chat body carry `tenant_id` / `user_id`, and **those fields
-override the API-key identity** (body wins). The harness deliberately never
+## Provider identity in request bodies
+
+Some gateways accept `tenant_id` / `user_id` in the chat body, and those fields
+may override the API-key/credential identity. The harness deliberately never
 sends them:
 
 - `LlmClient` builds the body from `ChatRequest` only — identity injection
-  would happen via `extraBody`, and the agent wiring sets only
-  `service_name` and (optionally) `session_id`.
+  would happen via `extraBody`, and the agent wiring sets only an optional
+  `service_name` (and `session_id` when configured).
 - The committed env vars `AGENT_TENANT_ID` / `AGENT_USER_ID` exist for future
-  use but are intentionally unused in M0/M1 (see
+  use but are intentionally unused by default (see
   [CONFIGURATION.md](../CONFIGURATION.md)).
-
-Unless you consciously want an identity override *and* the server side
-authorizes it, do not route tenant identity through the body. Keep RLS with the
-key as the authority.
 
 ## Sessions (identity-adjacent)
 
@@ -41,22 +39,29 @@ as `session_id` in the body when non-empty. See
 ## Request identifiers are not credentials (ADR 0002)
 
 - The harness mints per-call `X-Request-ID` (`af-<uuid>`) for correlation with
-  gateway logs — **not** for authorization.
-- The LB/gateway may replace a client-supplied request ID; treat the echoed
-  value as advisory until verified.
-- A caller-supplied request ID must never grant trace access: `get_trace` /
-  `list_traces` rely on server-side RLS, not on knowing a recognizable ID.
+  provider logs — **not** for authorization.
+- A gateway/LB may replace a client-supplied request ID; treat the echoed value
+  as advisory until verified.
+- A caller-supplied request ID must never grant trace access; tenant scoping is
+  enforced server-side, not by knowing a recognizable ID.
 
-## Provisioning recall (steps that worked in M1)
+## Gmail OAuth
 
-1. Mint admin key in the echo-gate repo (or reuse an existing one).
-2. `POST /api/v1/admin/api-keys/` → tenant + user → save to `.env`.
-3. Raise quota for the tenant/provider/model (default is 10 RPM / 20 000 TPM;
-   M1 rule 131 set 60 RPM / 200 000 TPM) — quota is `min()` across matching
-   rules. See [rate-limiting.md](./rate-limiting.md).
+Gmail account connection uses OAuth 2.0 with PKCE S256, single-use `state`,
+validated redirect URIs (HTTPS for non-loopback hosts), and least-privilege
+scope profiles (`gmail.modify` for triage, `gmail.readonly` for read-only
+beta). Public/mobile clients use PKCE without a secret; the backend uses the
+confidential-client flow with `GMAIL_CLIENT_SECRET` server-side. Setup,
+scope justifications, and the Google verification checklist are in
+[oauth-setup.md](./oauth-setup.md).
 
-## Health checks unauthenticated?
+## Studio control plane
 
-No — `X-API-Key` is sent on health probes too; a `401` there surfaces as a
-`GatewayError{kind:"auth"}` on the check result (`ok:false`) rather than a run
-failure, because `health()` never throws.
+Studio has a loopback **local-admin** mode (optional shared `STUDIO_AUTH_TOKEN`)
+and a pluggable per-user mode via `StudioServerOptions.authenticator`, which
+returns a `StudioPrincipal` (`userId`, authorized `tenantIds`, optional admin)
+per request. Public/non-loopback binds require an authenticator; every
+tenant-scoped route checks the session's authorized tenants, and global traces
+plus the in-process scheduler are admin-only. The Supabase Auth/JWT verifier
+that will back this hook is Phase 2 work. See [SECURITY.md](../SECURITY.md) for
+the full threat model and current gaps.

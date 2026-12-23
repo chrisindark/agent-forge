@@ -146,7 +146,10 @@ export function createGmailAssistantAgent(opts: CreateGmailAssistantOptions): Gm
       timeoutMs: config.TOOL_TIMEOUT_MS,
     });
 
-  const allTools = createGmailAssistantTools(gmailClient);
+  const scopeProfile = config.GMAIL_OAUTH_SCOPE_PROFILE;
+  const allTools = createGmailAssistantTools(gmailClient).filter((tool) =>
+    scopeProfile === "readonly" ? !tool.mutating : true,
+  );
   const readOnlyTools = allTools.filter((tool) => !tool.mutating);
 
   const registry = new ToolRegistry();
@@ -166,10 +169,18 @@ export function createGmailAssistantAgent(opts: CreateGmailAssistantOptions): Gm
       approvalHandler: defaultApprovalHandler,
     });
 
+  const sendServiceName = config.LLM_SEND_SERVICE_NAME === "true";
   const llm = new LlmClient({
-    baseUrl: config.GATEWAY_URL,
-    apiKey: config.GATEWAY_API_KEY,
-    extraBody: { service_name: config.AGENT_PROVIDER },
+    baseUrl: config.LLM_BASE_URL,
+    apiKey: config.LLM_API_KEY,
+    authType: config.LLM_AUTH_TYPE,
+    chatCompletionsPath: config.LLM_CHAT_COMPLETIONS_PATH,
+    timeoutMs: config.LLM_TIMEOUT_MS,
+    // Some gateways require service_name; disabled by default for generic OpenAI-compatible providers.
+    extraBody:
+      sendServiceName && config.AGENT_PROVIDER
+        ? { service_name: config.AGENT_PROVIDER }
+        : undefined,
     fetchImpl: opts.fetchImpl,
   });
 

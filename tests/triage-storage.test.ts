@@ -62,6 +62,203 @@ function runTriageStoreTestSuite(name: string, storeFactory: () => TriageStore) 
       await store.close();
     });
 
+    it("treats failed records as retryable until a later attempt succeeds", async () => {
+      const store = storeFactory();
+      await store.init();
+
+      await store.recordBatch([
+        {
+          ...makeSampleRecord("personal", "msg-failed"),
+          status: "failed",
+          error: "transient Gmail error",
+        },
+      ]);
+
+      expect(await store.isProcessed("personal", "msg-failed")).toBe(false);
+      expect(await store.filterUnprocessed("personal", ["msg-failed"])).toEqual(["msg-failed"]);
+
+      await store.recordBatch([
+        {
+          ...makeSampleRecord("personal", "msg-failed"),
+          subject: "Retried subject",
+          status: "applied",
+          error: undefined,
+        },
+      ]);
+
+      expect(await store.isProcessed("personal", "msg-failed")).toBe(true);
+      expect(await store.filterUnprocessed("personal", ["msg-failed"])).toEqual([]);
+      expect((await store.getRecord("personal", "msg-failed"))?.subject).toBe("Retried subject");
+
+      await store.close();
+    });
+
+    it("drops all data for one tenant on purge without touching other tenants", async () => {
+      const store = storeFactory();
+      await store.init();
+
+      const now = new Date().toISOString();
+      await store.recordBatch([
+        makeSampleRecord("personal", "msg-drop-a"),
+        makeSampleRecord("work", "msg-drop-b"),
+      ]);
+      await store.saveCheckpoint({
+        tenantId: "personal",
+        query: "label:INBOX",
+        totalProcessed: 1,
+        updatedAt: now,
+      });
+      await store.recordRun({
+        runId: "run-drop",
+        tenantId: "personal",
+        command: "cleanupInbox",
+        dryRun: true,
+        allowArchiving: false,
+        totalScanned: 1,
+        totalProcessed: 1,
+        totalSkipped: 0,
+        status: "completed",
+        startedAt: now,
+      });
+      await store.appendEvents("personal", [
+        {
+          eventId: "run-drop:0",
+          runId: "run-drop",
+          seq: 0,
+          ts: now,
+          level: "info",
+          source: "gmail",
+          type: "run.started",
+          tenantId: "personal",
+          data: {},
+        },
+      ]);
+      expect(await store.listTenantIds()).toEqual(["personal", "work"]);
+
+      await store.dropTenant("personal");
+
+      expect(await store.getRecord("personal", "msg-drop-a")).toBeUndefined();
+      expect(await store.getStats("personal")).toMatchObject({
+        totalRecorded: 0,
+      });
+      expect(await store.getCheckpoint("personal", "label:INBOX")).toBeUndefined();
+      expect(await store.getRun("personal", "run-drop")).toBeUndefined();
+      expect(await store.listEvents("personal", "run-drop")).toEqual([]);
+      expect(await store.listTenantIds()).toEqual(["work"]);
+
+      // Other tenants survive.
+      expect(await store.getRecord("work", "msg-drop-b")).toBeDefined();
+
+      await store.close();
+    });
+
+    it("supports event tail cursors, maxEventRowid, and event pruning", async () => {
+      const store = storeFactory();
+      await store.init();
+
+      const e1 = {
+        eventId: "tail-1",
+        runId: "tail-run-a",
+        seq: 0,
+        ts: "2026-11-01T00:00:00.000Z",
+        level: "info" as const,
+        source: "gmail" as const,
+        type: "run.started",
+        tenantId: "personal",
+        data: {},
+      };
+      const e2 = {
+        ...e1,
+        eventId: "tail-2",
+        runId: "tail-run-b",
+        ts: "2026-11-02T00:00:00.000Z",
+      };
+      const e3 = {
+        ...e1,
+        eventId: "tail-3",
+        runId: "tail-run-a",
+        seq: 1,
+        ts: "2026-11-03T00:00:00.000Z",
+      };
+      await store.appendEvents("personal", [e1, e2, e3]);
+
+      const max = await store.maxEventRowid("personal");
+      expect(max).toBeGreaterThan(0);
+      expect(await store.maxEventRowid("work")).toBe(0);
+
+      const page1 = await store.tailEvents("personal", 0, { limit: 1 });
+      expect(page1.events.map((e) => e.eventId)).toEqual(["tail-1"]);
+      expect(page1.nextRowid).toBeGreaterThan(0);
+      const page2 = await store.tailEvents("personal", page1.nextRowid, { limit: 5 });
+      expect(page2.events.map((e) => e.eventId)).toEqual(["tail-2", "tail-3"]);
+      expect(page2.nextRowid).toBe(max);
+      expect((await store.tailEvents("personal", max)).events).toEqual([]);
+
+      const filtered = await store.tailEvents("personal", 0, { runId: "tail-run-a" });
+      expect(filtered.events.map((e) => e.eventId)).toEqual(["tail-1", "tail-3"]);
+
+      expect(await store.pruneEvents("personal", "2026-11-02T12:00:00.000Z")).toBe(2);
+      expect(
+        (await store.listEvents("personal", "tail-run-a", { includeDescendants: true })).map(
+          (e) => e.eventId,
+        ),
+      ).toEqual(["tail-3"]);
+
+      await store.close();
+    });
+
+    it("lists and reaps orphaned running runs per tenant", async () => {
+      const store = storeFactory();
+      await store.init();
+      const baseRun = {
+        command: "cleanupInbox",
+        dryRun: true,
+        allowArchiving: false,
+        totalScanned: 0,
+        totalProcessed: 0,
+        totalSkipped: 0,
+      };
+      await store.recordRun({
+        ...baseRun,
+        runId: "orphan-old",
+        tenantId: "personal",
+        status: "running",
+        startedAt: "2026-11-01T00:00:00.000Z",
+      });
+      await store.recordRun({
+        ...baseRun,
+        runId: "orphan-fresh",
+        tenantId: "personal",
+        status: "running",
+        startedAt: "2026-11-20T00:00:00.000Z",
+      });
+      await store.recordRun({
+        ...baseRun,
+        runId: "orphan-other-tenant",
+        tenantId: "work",
+        status: "running",
+        startedAt: "2026-11-01T00:00:00.000Z",
+      });
+
+      const cutoff = "2026-11-10T00:00:00.000Z";
+      const listed = await store.listOrphanRuns("personal", cutoff);
+      expect(listed.map((r) => r.runId)).toEqual(["orphan-old"]);
+
+      const reaped = await store.reapOrphanRuns("personal", cutoff);
+      expect(reaped.map((r) => r.runId)).toEqual(["orphan-old"]);
+      expect(reaped[0]).toMatchObject({
+        status: "failed",
+        errorKind: "orphaned",
+      });
+      expect(reaped[0]!.error).toMatch(/orphaned/i);
+      expect(reaped[0]!.finishedAt).toBeTruthy();
+      expect((await store.getRun("personal", "orphan-fresh"))?.status).toBe("running");
+      expect((await store.getRun("work", "orphan-other-tenant"))?.status).toBe("running");
+      expect(await store.reapOrphanRuns("personal", cutoff)).toEqual([]);
+
+      await store.close();
+    });
+
     it("strictly isolates tenants (tenant A cannot see tenant B data)", async () => {
       const store = storeFactory();
       await store.init();
@@ -134,32 +331,30 @@ function runTriageStoreTestSuite(name: string, storeFactory: () => TriageStore) 
       await store.init();
 
       // 1. Record a triage run
-      if (store.recordRun) {
-        await store.recordRun({
-          runId: "run-test-1",
-          tenantId: "personal",
-          command: "cleanupInbox",
-          query: "label:INBOX is:unread",
-          dryRun: false,
-          allowArchiving: true,
-          totalScanned: 10,
-          totalProcessed: 2,
-          totalSkipped: 8,
-          status: "completed",
-          startedAt: "2026-11-12T10:00:00Z",
-          finishedAt: "2026-11-12T10:00:05Z",
-          durationMs: 5000,
-        });
+      await store.recordRun({
+        runId: "run-test-1",
+        tenantId: "personal",
+        command: "cleanupInbox",
+        query: "label:INBOX is:unread",
+        dryRun: false,
+        allowArchiving: true,
+        totalScanned: 10,
+        totalProcessed: 2,
+        totalSkipped: 8,
+        status: "completed",
+        startedAt: "2026-11-12T10:00:00Z",
+        finishedAt: "2026-11-12T10:00:05Z",
+        durationMs: 5000,
+      });
 
-        const run = store.getRun ? await store.getRun("personal", "run-test-1") : undefined;
-        expect(run?.runId).toBe("run-test-1");
-        expect(run?.status).toBe("completed");
-        expect(run?.allowArchiving).toBe(true);
+      const run = await store.getRun("personal", "run-test-1");
+      expect(run?.runId).toBe("run-test-1");
+      expect(run?.status).toBe("completed");
+      expect(run?.allowArchiving).toBe(true);
 
-        const runs = store.listRuns ? await store.listRuns("personal") : [];
-        expect(runs.length).toBeGreaterThanOrEqual(1);
-        expect(runs[0]?.runId).toBe("run-test-1");
-      }
+      const runs = await store.listRuns("personal");
+      expect(runs.length).toBeGreaterThanOrEqual(1);
+      expect(runs[0]?.runId).toBe("run-test-1");
 
       // 2. Record messages with runId and labelsRemoved
       await store.recordBatch([
@@ -178,18 +373,14 @@ function runTriageStoreTestSuite(name: string, storeFactory: () => TriageStore) 
       expect(rec?.labelsRemoved).toEqual(["INBOX"]);
       expect(rec?.status).toBe("applied");
 
-      if (store.getRecordsByRun) {
-        const byRun = await store.getRecordsByRun("personal", "run-test-1");
-        expect(byRun).toHaveLength(1);
-        expect(byRun[0]?.messageId).toBe("msg-rb-1");
-      }
+      const byRun = await store.getRecordsByRun("personal", "run-test-1");
+      expect(byRun).toHaveLength(1);
+      expect(byRun[0]?.messageId).toBe("msg-rb-1");
 
       // 3. Update status to rolled_back
-      if (store.updateRecordStatus) {
-        await store.updateRecordStatus("personal", "msg-rb-1", "rolled_back");
-        const updated = await store.getRecord("personal", "msg-rb-1");
-        expect(updated?.status).toBe("rolled_back");
-      }
+      await store.updateRecordStatus("personal", "msg-rb-1", "rolled_back");
+      const updated = await store.getRecord("personal", "msg-rb-1");
+      expect(updated?.status).toBe("rolled_back");
 
       await store.close();
     });
@@ -197,10 +388,6 @@ function runTriageStoreTestSuite(name: string, storeFactory: () => TriageStore) 
     it("persists AgentEvents dedupe-safe, tenant-isolated, with child-run listing", async () => {
       const store = storeFactory();
       await store.init();
-      if (!store.appendEvents || !store.listEvents) {
-        await store.close();
-        return;
-      }
 
       const parent = new EventPublisher({
         runId: "run-ev-1",
@@ -262,10 +449,6 @@ function runTriageStoreTestSuite(name: string, storeFactory: () => TriageStore) 
     it("round-trips extended run summary columns (parentRunId, tokens, cost, error kind)", async () => {
       const store = storeFactory();
       await store.init();
-      if (!store.recordRun || !store.getRun) {
-        await store.close();
-        return;
-      }
 
       await store.recordRun({
         runId: "run-x-1",
@@ -367,16 +550,16 @@ describe("SqliteTriageStore: schema migration", () => {
     legacy.close();
 
     const store = new SqliteTriageStore({ dbPath });
-    store.init();
+    await store.init();
 
     // Legacy row survives and reads back with undefined new fields
-    const legacyRun = store.getRun("personal", "legacy-run");
+    const legacyRun = await store.getRun("personal", "legacy-run");
     expect(legacyRun).toMatchObject({ runId: "legacy-run", status: "completed" });
     expect(legacyRun?.parentRunId).toBeUndefined();
     expect(legacyRun?.totalTokens).toBeUndefined();
 
     // New columns are usable after migration
-    store.recordRun({
+    await store.recordRun({
       runId: "legacy-run",
       tenantId: "personal",
       command: "cleanupInbox",
@@ -392,7 +575,7 @@ describe("SqliteTriageStore: schema migration", () => {
       parentRunId: "studio-run-9",
       totalTokens: 900,
     });
-    const updated = store.getRun("personal", "legacy-run");
+    const updated = await store.getRun("personal", "legacy-run");
     expect(updated).toMatchObject({
       parentRunId: "studio-run-9",
       totalTokens: 900,
@@ -407,20 +590,24 @@ describe("SqliteTriageStore: schema migration", () => {
       tenantId: "personal",
     });
     const e = publisher.info("run.started", { query: "q" });
-    store.appendEvents("personal", [e]);
-    const events = store.listEvents("personal", "mig-run");
+    await store.appendEvents("personal", [e]);
+    const events = await store.listEvents("personal", "mig-run");
     expect(events).toHaveLength(1);
     expect(events[0]!.eventId).toBe(e.eventId);
 
-    store.close();
+    await store.close();
   });
 });
 
 describe("SqliteTriageStore: retention & orphan reaping", () => {
   let store: SqliteTriageStore;
 
-  function seedRun(runId: string, status: TriageRunRecord["status"], startedAt: string): void {
-    store.recordRun({
+  async function seedRun(
+    runId: string,
+    status: TriageRunRecord["status"],
+    startedAt: string,
+  ): Promise<void> {
+    await store.recordRun({
       runId,
       tenantId: "personal",
       command: "cleanupInbox",
@@ -434,22 +621,27 @@ describe("SqliteTriageStore: retention & orphan reaping", () => {
     });
   }
 
-  function seedEvent(publisher: EventPublisher, tenantId: string, type: string, ts: string): void {
+  async function seedEvent(
+    publisher: EventPublisher,
+    tenantId: string,
+    type: string,
+    ts: string,
+  ): Promise<void> {
     const event = publisher.info(type, { seeded: true });
     // Seeded historical timestamps: write then patch ts directly via store internals
-    store.appendEvents(tenantId, [{ ...event, ts }]);
+    await store.appendEvents(tenantId, [{ ...event, ts }]);
   }
 
-  beforeAll(() => {
+  beforeAll(async () => {
     store = new SqliteTriageStore({ dbPath: ":memory:" });
-    store.init();
+    await store.init();
   });
 
-  afterAll(() => {
-    store.close();
+  afterAll(async () => {
+    await store.close();
   });
 
-  it("pruneEvents deletes only events older than the cutoff, per tenant", () => {
+  it("pruneEvents deletes only events older than the cutoff, per tenant", async () => {
     const old = new EventPublisher({ runId: "prune-old", source: "gmail", tenantId: "personal" });
     const fresh = new EventPublisher({
       runId: "prune-fresh",
@@ -459,37 +651,61 @@ describe("SqliteTriageStore: retention & orphan reaping", () => {
     const other = new EventPublisher({ runId: "prune-other", source: "gmail", tenantId: "work" });
 
     const cutoff = "2026-11-13T00:00:00.000Z";
-    seedEvent(old, "personal", "run.started", "2026-11-01T00:00:00.000Z");
-    seedEvent(old, "personal", "run.finished", "2026-11-02T00:00:00.000Z");
-    seedEvent(fresh, "personal", "run.started", "2026-11-13T10:00:00.000Z");
-    seedEvent(other, "work", "run.started", "2026-11-01T00:00:00.000Z");
+    await seedEvent(old, "personal", "run.started", "2026-11-01T00:00:00.000Z");
+    await seedEvent(old, "personal", "run.finished", "2026-11-02T00:00:00.000Z");
+    await seedEvent(fresh, "personal", "run.started", "2026-11-13T10:00:00.000Z");
+    await seedEvent(other, "work", "run.started", "2026-11-01T00:00:00.000Z");
 
-    const pruned = store.pruneEvents("personal", cutoff);
+    const pruned = await store.pruneEvents("personal", cutoff);
     expect(pruned).toBe(2);
 
     // Old personal events gone, fresh kept, other tenant untouched
-    expect(store.listEvents("personal", "prune-old")).toEqual([]);
-    expect(store.listEvents("personal", "prune-fresh")).toHaveLength(1);
-    expect(store.listEvents("work", "prune-other")).toHaveLength(1);
+    expect(await store.listEvents("personal", "prune-old")).toEqual([]);
+    expect(await store.listEvents("personal", "prune-fresh")).toHaveLength(1);
+    expect(await store.listEvents("work", "prune-other")).toHaveLength(1);
 
     // Idempotent
-    expect(store.pruneEvents("personal", cutoff)).toBe(0);
+    expect(await store.pruneEvents("personal", cutoff)).toBe(0);
   });
 
-  it("detects and reaps orphaned runs without touching fresh or finished runs", () => {
+  it("pruneRuns deletes only old run summaries for one tenant", async () => {
+    const cutoff = "2026-11-13T00:00:00.000Z";
+    await seedRun("prune-run-old", "completed", "2026-11-01T00:00:00.000Z");
+    await seedRun("prune-run-fresh", "completed", "2026-11-14T00:00:00.000Z");
+    await store.recordRun({
+      runId: "prune-run-other-tenant",
+      tenantId: "work",
+      command: "cleanupInbox",
+      dryRun: true,
+      allowArchiving: false,
+      totalScanned: 0,
+      totalProcessed: 0,
+      totalSkipped: 0,
+      status: "completed",
+      startedAt: "2026-11-01T00:00:00.000Z",
+    });
+
+    expect(await store.pruneRuns("personal", cutoff)).toBe(1);
+    expect(await store.getRun("personal", "prune-run-old")).toBeUndefined();
+    expect(await store.getRun("personal", "prune-run-fresh")).toBeDefined();
+    expect(await store.getRun("work", "prune-run-other-tenant")).toBeDefined();
+    expect(await store.pruneRuns("personal", cutoff)).toBe(0);
+  });
+
+  it("detects and reaps orphaned runs without touching fresh or finished runs", async () => {
     const cutoff = new Date(Date.now() - 6 * 3_600_000).toISOString();
     const staleStarted = new Date(Date.now() - 24 * 3_600_000).toISOString();
     const freshStarted = new Date().toISOString();
 
-    seedRun("orphan-stale-1", "running", staleStarted);
-    seedRun("orphan-stale-2", "running", staleStarted);
-    seedRun("orphan-fresh", "running", freshStarted);
-    seedRun("orphan-done", "completed", staleStarted);
+    await seedRun("orphan-stale-1", "running", staleStarted);
+    await seedRun("orphan-stale-2", "running", staleStarted);
+    await seedRun("orphan-fresh", "running", freshStarted);
+    await seedRun("orphan-done", "completed", staleStarted);
 
-    const orphans = store.listOrphanRuns("personal", cutoff);
+    const orphans = await store.listOrphanRuns("personal", cutoff);
     expect(orphans.map((r) => r.runId).sort()).toEqual(["orphan-stale-1", "orphan-stale-2"]);
 
-    const reaped = store.reapOrphanRuns("personal", cutoff);
+    const reaped = await store.reapOrphanRuns("personal", cutoff);
     expect(reaped.map((r) => r.runId).sort()).toEqual(["orphan-stale-1", "orphan-stale-2"]);
     for (const run of reaped) {
       expect(run.status).toBe("failed");
@@ -499,17 +715,39 @@ describe("SqliteTriageStore: retention & orphan reaping", () => {
     }
 
     // Fresh running run and completed run are untouched; idempotent re-run
-    expect(store.getRun("personal", "orphan-fresh")?.status).toBe("running");
-    expect(store.getRun("personal", "orphan-done")?.status).toBe("completed");
-    expect(store.reapOrphanRuns("personal", cutoff)).toEqual([]);
+    expect((await store.getRun("personal", "orphan-fresh"))?.status).toBe("running");
+    expect((await store.getRun("personal", "orphan-done"))?.status).toBe("completed");
+    expect(await store.reapOrphanRuns("personal", cutoff)).toEqual([]);
+  });
+});
+
+describe("SqliteTriageStore: rejects unsafe tenant identifiers", () => {
+  it("refuses path traversal tenant IDs before touching the filesystem", async () => {
+    const store = new SqliteTriageStore({ dbPath: ":memory:" });
+    await store.init();
+
+    await expect(store.getStats("../escape")).rejects.toThrow(/Invalid tenant identifier/i);
+    await expect(store.isProcessed("../../etc", "msg-1")).rejects.toThrow(
+      /Invalid tenant identifier/i,
+    );
+    await expect(
+      store.saveCheckpoint({
+        tenantId: "a/b",
+        query: "label:INBOX",
+        totalProcessed: 0,
+        updatedAt: new Date().toISOString(),
+      }),
+    ).rejects.toThrow(/Invalid tenant identifier/i);
+
+    await store.close();
   });
 });
 
 describe("SqliteTriageStore: close is terminal", () => {
-  it("refuses to reopen a connection after close", () => {
+  it("refuses to reopen a connection after close", async () => {
     const store = new SqliteTriageStore({ dbPath: ":memory:" });
-    store.init();
-    store.recordRun({
+    await store.init();
+    await store.recordRun({
       runId: "close-1",
       tenantId: "personal",
       command: "cleanupInbox",
@@ -522,10 +760,10 @@ describe("SqliteTriageStore: close is terminal", () => {
       startedAt: new Date().toISOString(),
     });
 
-    store.close();
+    await store.close();
 
     // A late run must fail loudly rather than transparently resurrect the handle.
-    expect(() => store.getRun("personal", "close-1")).toThrow(/closed/i);
-    expect(() => store.close()).not.toThrow();
+    await expect(store.getRun("personal", "close-1")).rejects.toThrow(/closed/i);
+    await expect(store.close()).resolves.toBeUndefined();
   });
 });

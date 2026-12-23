@@ -10,7 +10,7 @@ Gate before pointing it somewhere real.
 | Node ≥ 20 | `engines` constraint; global `fetch`, `AbortController` semantics, ESM. Node 22.23 is the tested version (`v22.23.2`). |
 | ESM consumer | `dist/` is `"type": "module"` — no CJS build on purpose (ADR 0001). CJS consumers need Node ≥ 22 `require(esm)` or dynamic `import()`. |
 | No external DB/queue | No external database is required. Persistence is local files: JSONL run records (`data/runs.jsonl`) and per-tenant SQLite triage stores (`data/tenants/<tenant>/triage.db`). Point them at a writable, backed-up volume. |
-| Studio is local-only | `npm run studio` binds to loopback. Set `STUDIO_AUTH_TOKEN` to require a bearer token (the dashboard unlocks from `/?token=…`); without it the dashboard is unauthenticated, so front it with a reverse proxy before exposing it (see [SECURITY.md](../SECURITY.md)). |
+| Studio is local-only | `npm run studio` binds to loopback. Set `STUDIO_AUTH_TOKEN` to require a bearer token (the dashboard unlocks from `/?token=…`); without it the dashboard is unauthenticated, so front it with a reverse proxy before exposing it (see [SECURITY.md](../SECURITY.md)). For multi-user/public use, supply `StudioServerOptions.authenticator`; non-loopback binds without it fail closed (`401`). |
 
 ## Building and embedding
 
@@ -28,7 +28,7 @@ Local probe without anyone else installing the package:
 npm run smoke            # live single-turn probe; requires running gateway
 ```
 
-## Operating prerequisites on Echo Gate (SPEC §14)
+## Operating prerequisites on a compatible gateway (SPEC §14)
 
 Before pointing a real agent environment at a gateway:
 
@@ -52,8 +52,9 @@ Before pointing a real agent environment at a gateway:
 ## Environment shape
 
 ```ini
-GATEWAY_URL=https://<gateway-host>     # prod: real host, not localhost
-GATEWAY_API_KEY=<tenant key>           # secret manager → env injection
+LLM_BASE_URL=https://<endpoint-host>   # prod: real host, not localhost
+LLM_API_KEY=<provider key>             # secret manager → env injection
+LLM_AUTH_TYPE=bearer                   # bearer | x-api-key | none
 AGENT_PROVIDER=<provider>              # e.g. groq
 AGENT_MODEL=<allowlisted model>
 MAX_STEPS=8
@@ -83,11 +84,13 @@ Never bake secrets into images.
 | --- | --- | --- |
 | Run records | `data/runs.jsonl` (configurable via `RunTracer` options) | Append-only JSONL; one line per run. |
 | Triage state | `data/tenants/<tenantId>/triage.db` | SQLite: processed messages, checkpoints, `triage_runs`, `run_events`. |
-| Gmail credentials | `data/` account store | OAuth refresh tokens in plaintext JSON — protect the volume. |
+| Gmail credentials | `data/gmail-accounts.json` (+ `data/.gmail-token.key` in local dev) | OAuth tokens encrypted with AES-256-GCM (`enc:v1:`), 0600; production requires explicit `GMAIL_TOKEN_ENCRYPTION_KEY` (secret manager/KMS). Local key beside ciphertext is a local-only risk — see [local-data-safety.md](./local-data-safety.md). |
 | Daemon lock | `<tenant>/daemon.lock` | Enforces one running daemon per tenant. |
 
-Back up the SQLite files and the account store together; deleting `data/`
-forces re-triage of already-processed mail and re-consent for Gmail accounts.
+Back up the SQLite files and the account store (and key file if local dev) together; deleting `data/`
+forces re-triage of already-processed mail and re-consent for Gmail accounts. Use Studio
+account-remove or `npm run auth:gmail -- --disconnect=<id|email>` to revoke tokens and purge a tenant;
+see [local-data-safety.md](./local-data-safety.md) for the full wipe and local token-storage risk.
 
 ## Known ops pitfalls (from M1)
 

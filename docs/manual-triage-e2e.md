@@ -14,8 +14,9 @@ Manual smoke flow for the local SQLite + Studio/CLI setup. No cron/scheduler req
 npm run auth:gmail -- --account=personal
 ```
 
-- Opens browser OAuth flow; stores account tokens locally under `data/` (local-only dev storage; do not commit).
+- Opens browser OAuth flow; stores encrypted account tokens locally under `data/` (local-only dev storage; do not commit). Legacy `.env` tokens are no longer auto-written.
 - Verify: `npm run studio` then check active account, or `GET /api/accounts`.
+- Disconnect/purge later with Studio account-remove or `npm run auth:gmail -- --disconnect=<id|email>` (see [local-data-safety.md](./local-data-safety.md)).
 
 ## 2) Dry-run triage (manual trigger)
 

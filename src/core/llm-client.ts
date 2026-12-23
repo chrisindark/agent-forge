@@ -1,32 +1,35 @@
 /**
- * OpenAI-compatible chat client for the configured gateway (SPEC §6).
+ * OpenAI-compatible chat client.
  *
- * Provider-agnostic shape; gateway-specific body fields (`service_name`,
+ * Provider-agnostic shape; provider-specific body fields (e.g. `service_name`,
  * `session_id`) are passed in as `extraBody`/options by the wiring layer.
- * Never streams — the gateway accepts `stream` but always returns one JSON
- * object (SPEC §2.2).
- *
- * Initially built against Echo Gate as the first target; `extraBody` is the
- * escape hatch that keeps the core target-agnostic.
+ * Never streams — expects one JSON completion response.
  */
 import { randomUUID } from "node:crypto";
-import { GatewayClient } from "./gateway/gateway-client.js";
-import { GatewayError } from "./errors.js";
+import { GatewayError, parseRetryAfterMs } from "./errors.js";
+import { redactText } from "./redact.js";
 import type { Message, OpenAIToolDef, TokenUsage } from "./types.js";
 import { emptyUsage } from "./types.js";
 
+export type LlmAuthType = "x-api-key" | "bearer" | "none";
+
 export interface LlmClientOptions {
   baseUrl: string;
-  apiKey: string;
-  /** Echo Gate body fields (e.g. `service_name: "groq"`); merged under request params. */
+  apiKey?: string;
+  /** Chat completions path (default `/v1/chat/completions`). */
+  chatCompletionsPath?: string;
+  /**
+   * Auth header strategy:
+   * - x-api-key: `X-API-Key: <key>` (default)
+   * - bearer: `Authorization: Bearer <key>` (standard OpenAI-compatible)
+   * - none: no auth header (local endpoints)
+   */
+  authType?: LlmAuthType;
+  /** Extra body fields merged into chat request (e.g. `service_name` for gateways that require it). */
   extraBody?: Record<string, unknown>;
   /** Injectable for tests. */
   fetchImpl?: typeof fetch;
-  /**
-   * Per-call timeout. Tool-calling turns are full round trips and a tool turn
-   * can chain provider calls — keep well above the gateway's own 15s provider
-   * timeout (SPEC §2.2, §14).
-   */
+  /** Per-call timeout. */
   timeoutMs?: number;
 }
 
@@ -39,7 +42,7 @@ export interface ChatRequest {
   toolChoice?: ToolChoice;
   temperature?: number;
   maxTokens?: number;
-  /** Binds a cache scope. */
+  /** Optional session/cache scope key (provider-specific). */
   sessionId?: string;
 }
 
@@ -48,14 +51,14 @@ export interface ChatResponse {
   message: Message;
   finishReason: string | null;
   usage: TokenUsage;
-  /** Effective model — a gateway fallback may have switched it (SPEC §6). */
+  /** Effective model served (provider-side routing/fallback may switch it). */
   model: string;
   requestedModel: string;
-  /** Echo Gate cache introspection, verbatim when present. */
+  /** Provider/gateway metadata when present. */
   cacheInfo?: unknown;
-  /** X-Cache response header. */
+  /** Raw X-Cache response header when present. */
   xCache: string | null;
-  /** X-Request-ID sent with the call — correlate with gateway traces (SPEC §12). */
+  /** X-Request-ID sent with the call. */
   requestId: string;
   latencyMs: number;
 }
@@ -89,19 +92,22 @@ interface WireResponse {
 }
 
 export class LlmClient implements LlmLike {
-  private readonly gateway: GatewayClient;
+  private readonly baseUrl: string;
   private readonly extraBody: Record<string, unknown>;
   private readonly defaultTimeoutMs: number;
+  private readonly chatCompletionsPath: string;
+  private readonly authType: LlmAuthType;
+  private readonly apiKey: string;
+  private readonly fetchImpl: typeof fetch;
 
   constructor(opts: LlmClientOptions) {
-    this.gateway = new GatewayClient({
-      baseUrl: opts.baseUrl,
-      apiKey: opts.apiKey,
-      fetchImpl: opts.fetchImpl,
-      timeoutMs: opts.timeoutMs ?? 120_000,
-    });
+    this.authType = opts.authType ?? "x-api-key";
+    this.apiKey = opts.apiKey ?? "";
+    this.chatCompletionsPath = normalizePath(opts.chatCompletionsPath ?? "/v1/chat/completions");
+    this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
     this.extraBody = opts.extraBody ?? {};
     this.defaultTimeoutMs = opts.timeoutMs ?? 120_000;
+    this.fetchImpl = opts.fetchImpl ?? fetch;
   }
 
   async chat(req: ChatRequest, signal?: AbortSignal): Promise<ChatResponse> {
@@ -120,34 +126,20 @@ export class LlmClient implements LlmLike {
       ...(req.sessionId ? { session_id: req.sessionId } : {}),
     };
 
-    let res: { data: WireResponse; headers: Headers };
-    try {
-      res = await this.gateway.requestDetailed<WireResponse>(
-        "/api/v1/chat/completions",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Request-ID": requestId,
-          },
-          body: JSON.stringify(body),
+    const res = await this.requestDetailed<WireResponse>(
+      this.chatCompletionsPath,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Request-ID": requestId,
         },
-        signal,
-      );
-    } catch (err) {
-      // Network/HTTP failures: surface latency + request id for correlation.
-      if (err instanceof GatewayError && err.status !== 0) throw err;
-      throw new GatewayError({
-        message:
-          err instanceof GatewayError ? err.message : `LLM call failed: ${(err as Error).message}`,
-        status: err instanceof GatewayError ? err.status : 0,
-        kind: err instanceof GatewayError ? err.kind : "network",
-        retryAfterMs: err instanceof GatewayError ? err.retryAfterMs : undefined,
-        detail: err instanceof GatewayError ? err.detail : undefined,
-        cause: err,
-      });
-    }
+        body: JSON.stringify(body),
+      },
+      signal,
+    );
 
+    const latencyMs = Date.now() - startedAt;
     const parsed = res.data;
     const choice = parsed.choices?.[0];
     if (!choice?.message) {
@@ -164,17 +156,97 @@ export class LlmClient implements LlmLike {
       message,
       finishReason: choice.finish_reason ?? null,
       usage: normalizeUsage(parsed.usage),
-      model: parsed.model ?? req.model, // effective model (fallback may switch it)
+      model: parsed.model ?? req.model, // effective model (provider routing/fallback may switch it)
       requestedModel: req.model,
       cacheInfo: parsed.cache_info,
-      xCache: res.headers.get("X-Cache"),
+      xCache: res.headers.get("x-cache"),
       requestId,
-      latencyMs: Date.now() - startedAt,
+      latencyMs,
     };
+  }
+
+  private async requestDetailed<T>(
+    path: string,
+    init: RequestInit,
+    signal?: AbortSignal,
+  ): Promise<{ data: T; headers: Headers }> {
+    if (signal?.aborted) {
+      throw new GatewayError({
+        message: `LLM request aborted: ${path}`,
+        status: 0,
+        kind: "network",
+      });
+    }
+    const url = `${this.baseUrl}${path}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.defaultTimeoutMs);
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) controller.abort();
+
+    const headers: Record<string, string> = {};
+    if (this.authType !== "none" && this.apiKey) {
+      if (this.authType === "bearer") headers["Authorization"] = `Bearer ${this.apiKey}`;
+      else headers["X-API-Key"] = this.apiKey;
+    }
+
+    let res: Response;
+    try {
+      res = await this.fetchImpl(url, {
+        ...init,
+        headers: {
+          ...headers,
+          ...(init.headers ?? {}),
+        },
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if ((err as Error).name === "AbortError") {
+        throw new GatewayError({
+          message: signal?.aborted
+            ? `LLM request aborted: ${path}`
+            : `LLM request timed out after ${this.defaultTimeoutMs}ms: ${path}`,
+          status: 0,
+          kind: "network",
+          cause: err,
+        });
+      }
+      const cause = (err as { cause?: { code?: unknown; hostname?: unknown; port?: unknown } })
+        ?.cause;
+      const detailParts: string[] = [];
+      if (typeof cause?.code === "string") detailParts.push(cause.code);
+      if (typeof cause?.hostname === "string") detailParts.push(cause.hostname);
+      if (typeof cause?.port === "number") detailParts.push(`port ${cause.port}`);
+      const detail = detailParts.length > 0 ? ` (${detailParts.join(" ")})` : "";
+      throw new GatewayError({
+        message: redactText(
+          `LLM endpoint unreachable at ${this.baseUrl}: ${(err as Error).message}${detail}`,
+        ),
+        status: 0,
+        kind: "network",
+        cause: err,
+      });
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+
+    if (!res.ok) {
+      const detail = await safeText(res);
+      throw new GatewayError({
+        message: `LLM ${init.method ?? "GET"} ${path} returned ${res.status}`,
+        status: res.status,
+        retryAfterMs: parseRetryAfterMs(res.headers.get("Retry-After")),
+        detail,
+      });
+    }
+
+    if (res.status === 204) return { data: undefined as T, headers: res.headers };
+    return { data: (await res.json()) as T, headers: res.headers };
   }
 }
 
-/** Map the wire message onto our `Message`, dropping gateway-only fields. */
+/** Map the wire message onto our `Message`, dropping provider-only fields. */
 function normalizeMessage(wire: WireMessage): Message {
   const toolCalls = (wire.tool_calls ?? [])
     .filter((tc) => tc && typeof tc.id === "string")
@@ -204,4 +276,17 @@ function normalizeUsage(usage: Partial<TokenUsage> | null | undefined): TokenUsa
     completion_tokens: usage.completion_tokens ?? 0,
     total_tokens: usage.total_tokens ?? 0,
   };
+}
+
+async function safeText(res: Response): Promise<string | undefined> {
+  try {
+    const text = await res.text();
+    return redactText(text).slice(0, 2000);
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizePath(path: string): string {
+  return path.startsWith("/") ? path : `/${path}`;
 }

@@ -7,10 +7,11 @@
  * - In-memory query indexing by runId, requestId (af-<uuid>), and exactHash.
  * - Model cost estimation and latency statistics.
  */
-import { mkdir, appendFile, readFile } from "node:fs/promises";
+import { mkdir, appendFile, readFile, writeFile, rename, chmod } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { existsSync } from "node:fs";
 import type { RunEvent } from "../types.js";
+import { redactValue } from "../redact.js";
 import type {
   RunRecord,
   LlmCallRecord,
@@ -86,6 +87,7 @@ export class RunTracer {
    * Ingests a single RunEvent into the appropriate in-flight run buffer.
    */
   handleEvent(event: RunEvent, fallbackRunId?: string): void {
+    event = redactValue(event);
     if (event.type === "run_started") {
       this.lastActiveRunId = event.runId;
     }
@@ -215,14 +217,15 @@ export class RunTracer {
    * Persists a completed RunRecord into memory and JSONL storage.
    */
   async recordRun(record: RunRecord): Promise<void> {
+    const safeRecord = redactValue(record);
     // 1. Add to in-memory buffers
-    this.runsById.set(record.runId, record);
-    this.recentRuns.unshift(record);
+    this.runsById.set(safeRecord.runId, safeRecord);
+    this.recentRuns.unshift(safeRecord);
 
-    for (const call of record.llmCalls) {
-      if (call.requestId) this.runsByRequestId.set(call.requestId, record);
+    for (const call of safeRecord.llmCalls) {
+      if (call.requestId) this.runsByRequestId.set(call.requestId, safeRecord);
       const hash = call.exactHash ?? call.cacheInfo?.exactHash;
-      if (hash) this.runsByExactHash.set(hash, record);
+      if (hash) this.runsByExactHash.set(hash, safeRecord);
     }
 
     // Trim ring buffer if exceeds maxRecords
@@ -245,8 +248,8 @@ export class RunTracer {
         if (!existsSync(dir)) {
           await mkdir(dir, { recursive: true });
         }
-        const line = JSON.stringify(record) + "\n";
-        await appendFile(this.filePath, line, "utf8");
+        const line = JSON.stringify(safeRecord) + "\n";
+        await appendFile(this.filePath, line, { encoding: "utf8", mode: 0o600 });
       } catch (err) {
         // File persistence failure should not break in-memory tracing
         this.onWriteError(err);
@@ -383,6 +386,81 @@ export class RunTracer {
     });
 
     return loaded;
+  }
+
+  /**
+   * Retention: removes runs whose `startedAt` predates the ISO cutoff from
+   * memory and rewrites the JSONL file (atomic, 0600) without them.
+   */
+  async pruneOlderThan(olderThanIso: string): Promise<number> {
+    const cutoffMs = new Date(olderThanIso).getTime();
+    if (Number.isNaN(cutoffMs)) return 0;
+
+    const isOld = (startedAt: string | undefined): boolean => {
+      if (!startedAt) return false;
+      const t = new Date(startedAt).getTime();
+      return !Number.isNaN(t) && t < cutoffMs;
+    };
+
+    let removed = 0;
+    const kept = this.recentRuns.filter((run) => {
+      const old = isOld(run.startedAt);
+      if (old) removed++;
+      return !old;
+    });
+    this.recentRuns.length = 0;
+    this.recentRuns.push(...kept);
+    this.runsById.clear();
+    this.runsByRequestId.clear();
+    this.runsByExactHash.clear();
+    for (const record of kept) {
+      this.runsById.set(record.runId, record);
+      for (const call of record.llmCalls) {
+        if (call.requestId) this.runsByRequestId.set(call.requestId, record);
+        const hash = call.exactHash ?? call.cacheInfo?.exactHash;
+        if (hash) this.runsByExactHash.set(hash, record);
+      }
+    }
+
+    if (this.filePath && existsSync(this.filePath)) {
+      try {
+        const content = await readFile(this.filePath, "utf8");
+        const lines = content.split("\n").filter((l) => l.trim().length > 0);
+        const keptLines: string[] = [];
+        let fileRemoved = 0;
+        for (const line of lines) {
+          try {
+            const record = JSON.parse(line) as RunRecord;
+            if (isOld(record?.startedAt)) {
+              fileRemoved++;
+              continue;
+            }
+            keptLines.push(line);
+          } catch {
+            // Keep malformed lines untouched rather than silently discarding.
+            keptLines.push(line);
+          }
+        }
+        if (fileRemoved > 0) {
+          const tmpPath = `${this.filePath}.${process.pid}.tmp`;
+          await writeFile(tmpPath, keptLines.length > 0 ? `${keptLines.join("\n")}\n` : "", {
+            encoding: "utf8",
+            mode: 0o600,
+          });
+          try {
+            await chmod(tmpPath, 0o600);
+          } catch {
+            // Best-effort permission tightening.
+          }
+          await rename(tmpPath, this.filePath);
+        }
+        removed = Math.max(removed, fileRemoved);
+      } catch (err) {
+        this.onWriteError(err);
+      }
+    }
+
+    return removed;
   }
 
   /**

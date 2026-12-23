@@ -153,6 +153,22 @@ describe("ToolExecutor", () => {
     expect(handlerSignal?.aborted).toBe(true);
   }, 1_000);
 
+  it("does not invoke the handler when the run signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const handler = vi.fn(async () => ({ sum: 3 }));
+    const executor = new ToolExecutor(new ToolRegistry().register(addTool({ handler })));
+
+    const outcome = await executor.run(call("add", { a: 1, b: 2 }), {
+      ...ctx,
+      signal: controller.signal,
+    });
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error?.code).toBe("aborted");
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it("uses the executor default timeout when the tool has none", async () => {
     const registry = new ToolRegistry().register(
       addTool({

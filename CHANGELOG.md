@@ -159,7 +159,7 @@ and partial M5. See [ROADMAP.md](./ROADMAP.md) for what remains.
 ## [0.1.0] — 2026-10-18
 
 First milestone pair shipped: M0 scaffold + M1 LLM client/agent loop, verified
-live end-to-end through Echo Gate → Groq.
+live end-to-end through a compatible gateway → Groq.
 
 ### Added
 
@@ -194,10 +194,10 @@ live end-to-end through Echo Gate → Groq.
 - **Infrastructure**: vitest harness (7 hermetic test files, 44 tests) with
   fully injected egress (`fetchImpl` / `LlmLike` fakes); `npm run smoke` live
   probe against a real gateway.
-- **Live verification** (2026-10-18): round trip via Echo Gate → Groq —
+- **Live verification** (2026-10-18): round trip via a compatible gateway → Groq —
   LLM step 1 → `gateway_health` (~1 s, ok) → LLM step 2 → correct final answer
   naming the real Celery degradation; 2 steps, 905 tokens.
-- **Environment provisioning** for M1 (echo-gate side): admin key
+- **Environment provisioning** for M1 (a compatible gateway side): admin key
   (`agent-forge-m1`), tenant API key (`acme`/`ops-agent`), and quota rule 131 —
   60 RPM / 200 000 TPM for `acme` × `groq` × `openai/gpt-oss-20b`.
 

@@ -10,16 +10,36 @@ import { createServer, type IncomingMessage, type ServerResponse, type Server } 
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { URL } from "node:url";
 import { resolve } from "node:path";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { loadConfig, type AppConfig } from "../core/config.js";
-import { GatewayClient } from "../core/gateway/gateway-client.js";
+import { redactText } from "../core/redact.js";
+import { DEFAULT_USAGE_LIMITS, UsageLedger, type UsageLimits } from "../core/usage-ledger.js";
+import { calculateModelCost } from "../core/tracing/cost-calculator.js";
+import { AuditLog, type AuditEntry } from "../core/tracing/audit-log.js";
 import { RunTracer } from "../core/tracing/run-tracer.js";
 import {
+  DEFAULT_STUDIO_RATE_LIMITS,
+  RateLimiter,
+  studioRateLimitAction,
+  type RateLimitRule,
+  type StudioRateLimitAction,
+} from "./rate-limiter.js";
+import type { TriageStore } from "../agents/gmail-assistant/storage/types.js";
+import { disconnectLocalGmailAccount } from "../agents/gmail-assistant/local-data.js";
+import {
   createStoreEventSink,
+  isValidTenantId,
   SqliteTriageStore,
 } from "../agents/gmail-assistant/storage/sqlite-store.js";
-import { GmailClient } from "../tools/gmail/gmail-client.js";
-import { createApplyLabelTool } from "../tools/gmail/labels.js";
+import { GmailClient, GmailError } from "../tools/gmail/gmail-client.js";
+import {
+  buildGmailAuthUrl,
+  buildTokenExchangeBody,
+  createPkcePair,
+  resolveGmailRedirectUri,
+} from "../tools/gmail/oauth.js";
+import { resolveGmailOAuthScopes } from "../tools/gmail/oauth-scopes.js";
+import { createApplyLabelTool, createCreateLabelTool } from "../tools/gmail/labels.js";
 import { ToolRegistry } from "../core/tools/registry.js";
 import { ToolExecutor, type ToolOutcome } from "../core/tools/executor.js";
 import type { ToolCall } from "../core/types.js";
@@ -45,6 +65,9 @@ import type {
   StudioStatusResponse,
   StudioTenantSummary,
   StudioAccountSummary,
+  StudioAuthenticator,
+  StudioPrincipal,
+  StudioUsageState,
   CleanupRunRequest,
   StudioSchedulerOptions,
   StudioSchedulerStatus,
@@ -55,6 +78,18 @@ const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
 /** Cookie the dashboard sets from `/?token=…` (SSE cannot send headers). */
 const AUTH_COOKIE_NAME = "studio_token";
+
+/** Gmail system label IDs that are addressable by name without label lookup. */
+const SYSTEM_LABEL_NAMES = new Set(["INBOX", "UNREAD", "STARRED", "IMPORTANT", "SPAM", "TRASH"]);
+
+/** Validates a tenant identifier before it reaches storage-backed routes. */
+function parseTenantParam(raw: string | null | undefined): string {
+  const tenant = (raw ?? "personal").trim() || "personal";
+  if (!isValidTenantId(tenant)) {
+    throw new StudioHttpError(400, `Invalid tenant identifier: "${tenant}"`);
+  }
+  return tenant;
+}
 
 function isLoopbackHostname(hostname: string): boolean {
   return LOOPBACK_HOSTNAMES.has(hostname.toLowerCase());
@@ -92,10 +127,67 @@ class StudioHttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly retryAfterSec?: number,
+    readonly body?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "StudioHttpError";
   }
+}
+
+interface StudioAuditContext {
+  method: string;
+  pathname: string;
+  ip?: string;
+  session?: StudioPrincipal;
+  target?: {
+    action?: string;
+    tenantId?: string;
+    accountId?: string;
+    reason?: string;
+    details?: Record<string, unknown>;
+  };
+  recorded: boolean;
+}
+
+interface RetentionJobResult {
+  eventsPruned: number;
+  runsPruned: number;
+  traceRunsPruned: number;
+  eventRetentionDays: number;
+  runRetentionDays: number;
+  ranAt: string;
+}
+
+function clientIp(req: IncomingMessage): string | undefined {
+  const addr = req.socket.remoteAddress;
+  if (!addr) return undefined;
+  return addr.startsWith("::ffff:") ? addr.slice(7) : addr;
+}
+
+function auditActionForRequest(method: string, pathname: string): string {
+  if (pathname === "/auth/google/callback") return "gmail_account.connect";
+  if (pathname === "/api/accounts/connect") return "account.connect.start";
+  if (pathname === "/api/accounts/select") return "account.select";
+  if (
+    pathname === "/api/accounts/remove" ||
+    (method === "DELETE" && /^\/api\/accounts\/[^/]+$/.test(pathname))
+  ) {
+    return "gmail_account.disconnect";
+  }
+  if (pathname === "/api/cleanup/run") return "cleanup.run";
+  if (pathname === "/api/triage/approve") return "triage.approve";
+  if (pathname === "/api/rollback") return "triage.rollback";
+  if (pathname === "/api/triage/orphans/reap") return "triage.orphans.reap";
+  if (pathname === "/api/scheduler/start") return "scheduler.start";
+  if (pathname === "/api/scheduler/stop") return "scheduler.stop";
+  if (pathname === "/api/maintenance/retention") return "maintenance.retention";
+  return "http.mutation";
+}
+
+function isMutatingRequest(method: string, pathname: string): boolean {
+  if (pathname === "/auth/google/callback") return true;
+  return method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
 }
 
 export class StudioServer {
@@ -106,19 +198,34 @@ export class StudioServer {
   private readonly fetchImpl?: typeof fetch;
   private readonly ssePollMs: number;
   private readonly eventRetentionDays: number;
+  private readonly runRetentionDays: number;
+  private readonly retentionIntervalMs: number;
+  private readonly rateLimiter: RateLimiter;
+  private readonly rateLimitRules: Record<StudioRateLimitAction, RateLimitRule>;
+  private readonly usageLedger: UsageLedger;
+  private readonly usageLimits: Required<UsageLimits>;
   /** True when bound to a loopback address: requests must be local too. */
   private readonly localOnly: boolean;
   private readonly maxBodyBytes: number;
-  /** When set, every control-plane route requires this bearer token. */
+  /** When set, every control-plane route requires this bearer token (local-admin mode). */
   private readonly authToken?: string;
+  /** Per-request authenticator for public multi-user mode. */
+  private readonly authenticator?: StudioAuthenticator;
+  /** Explicit OAuth redirect URI; non-loopback hosts must be https://. */
+  private readonly configuredRedirectUri?: string;
   private readonly tracer: RunTracer;
-  private readonly store: SqliteTriageStore;
+  private readonly store: TriageStore;
   private readonly accountStore: GmailAccountStore;
+  private readonly auditLog: AuditLog;
   private server?: Server;
   private actualPort?: number;
   private sseClients = new Set<SseClient>();
   private sseTimer?: NodeJS.Timeout;
+  private ssePolling = false;
   private schedulerTimer?: NodeJS.Timeout;
+  private retentionTimer?: NodeJS.Timeout;
+  /** Request-scoped audit context (WeakMap keyed by response object). */
+  private readonly auditContexts = new WeakMap<ServerResponse, StudioAuditContext>();
   /**
    * Tenants with a cleanup run in flight, and which surface started it. Both
    * the scheduler and `POST /api/cleanup/run` share it: two runs against one
@@ -133,7 +240,14 @@ export class StudioServer {
   private cronSchedule?: CronSchedule;
   private pendingOAuthStates = new Map<
     string,
-    { accountId?: string; label?: string; redirectUri: string; createdAt: number }
+    {
+      accountId?: string;
+      label?: string;
+      userId?: string;
+      redirectUri: string;
+      codeVerifier: string;
+      createdAt: number;
+    }
   >();
   private profileProbeAttempted = new Set<string>();
   private schedulerStatus: StudioSchedulerStatus = {
@@ -156,54 +270,102 @@ export class StudioServer {
     this.dataDir = opts?.dataDir ?? resolve(process.cwd(), "data");
     this.fetchImpl = opts?.fetchImpl;
     this.ssePollMs = Math.max(10, opts?.ssePollMs ?? 1000);
-    this.eventRetentionDays = opts?.eventRetentionDays ?? 0;
+    this.eventRetentionDays = Math.max(0, opts?.eventRetentionDays ?? 30);
+    this.runRetentionDays = Math.max(0, opts?.runRetentionDays ?? 90);
+    this.retentionIntervalMs = Math.max(0, opts?.retentionIntervalMs ?? 6 * 3_600_000);
     this.localOnly = isLoopbackHostname(this.host);
     this.maxBodyBytes = Math.max(1024, opts?.maxBodyBytes ?? 1024 * 1024);
+    this.rateLimiter = new RateLimiter();
+    this.rateLimitRules = { ...DEFAULT_STUDIO_RATE_LIMITS };
+    for (const [action, rule] of Object.entries(opts?.rateLimits ?? {})) {
+      if (rule && typeof rule.limit === "number" && typeof rule.windowMs === "number") {
+        this.rateLimitRules[action as StudioRateLimitAction] = {
+          limit: Math.max(1, rule.limit),
+          windowMs: Math.max(1, rule.windowMs),
+        };
+      }
+    }
+    const mergedUsageLimits: Required<UsageLimits> = { ...DEFAULT_USAGE_LIMITS };
+    for (const [key, value] of Object.entries(opts?.usageLimits ?? {})) {
+      if (typeof value === "number" && value >= 0) {
+        mergedUsageLimits[key as keyof UsageLimits] = value;
+      }
+    }
+    this.usageLimits = mergedUsageLimits;
+    this.usageLedger = new UsageLedger(resolve(this.dataDir, "usage.json"));
     const authToken = (opts?.authToken ?? this.config.STUDIO_AUTH_TOKEN).trim();
     this.authToken = authToken.length > 0 ? authToken : undefined;
+    this.authenticator = opts?.authenticator;
 
     this.tracer = new RunTracer({
       filePath: resolve(this.dataDir, "runs.jsonl"),
     });
 
-    this.store = new SqliteTriageStore({
-      baseDir: this.dataDir,
-    });
+    this.store =
+      opts?.store ??
+      new SqliteTriageStore({
+        baseDir: this.dataDir,
+      });
 
     this.accountStore = new GmailAccountStore({
       baseDir: this.dataDir,
+      encryptionKey: this.config.GMAIL_TOKEN_ENCRYPTION_KEY || undefined,
     });
+    const configuredRedirect = (opts?.redirectUri ?? this.config.GMAIL_REDIRECT_URI ?? "").trim();
+    if (configuredRedirect) {
+      this.configuredRedirectUri = resolveGmailRedirectUri({
+        configured: configuredRedirect,
+        requiredPath: "/auth/google/callback",
+      });
+    }
+    this.auditLog = new AuditLog(resolve(this.dataDir, "audit.jsonl"));
   }
 
   async start(): Promise<{ port: number; host: string; url: string }> {
-    this.store.init();
+    await this.store.init();
     await this.tracer.loadFromFile();
 
-    // Retention (opt-in): prune persisted events older than the configured
-    // window from every tenant DB discovered under dataDir.
-    if (this.eventRetentionDays > 0) {
-      const cutoff = new Date(Date.now() - this.eventRetentionDays * 86_400_000).toISOString();
-      for (const tenantId of this.discoverTenantIds()) {
-        try {
-          this.store.pruneEvents(tenantId, cutoff);
-        } catch {
-          // Retention is maintenance, never a startup blocker.
-        }
-      }
+    // Retention is on by default (30d events, 90d runs) and runs immediately
+    // on startup plus on the periodic deletion timer below.
+    await this.runRetentionJob({ actor: "system", reason: "startup_retention" });
+    if (this.retentionIntervalMs > 0 && !this.retentionTimer) {
+      this.retentionTimer = setInterval(() => {
+        void this.runRetentionJob({ actor: "system", reason: "scheduled_retention" }).catch(
+          (err) => {
+            console.warn(
+              "[Studio Retention Error]:",
+              redactText(err instanceof Error ? err.message : String(err)),
+            );
+          },
+        );
+      }, this.retentionIntervalMs);
+      this.retentionTimer.unref?.();
     }
 
     return new Promise((resolvePromise, reject) => {
       this.server = createServer((req, res) => {
         this.handleRequest(req, res).catch((err) => {
           const status = err instanceof StudioHttpError ? err.status : 500;
+          const message = redactText(err instanceof Error ? err.message : String(err));
+          this.recordAutoAudit(res, status, { error: message });
           // Client errors (bad origin, oversized body, malformed JSON) are
           // expected traffic; only unexpected failures deserve a stack trace.
-          if (status >= 500) console.error("[Studio Server Error]:", err);
+          if (status >= 500) {
+            console.error("[Studio Server Error]:", message);
+          }
           if (!res.headersSent) {
             const headers: Record<string, string> = { "Content-Type": "application/json" };
             if (status === 401) headers["WWW-Authenticate"] = `Bearer realm="agent-forge-studio"`;
+            if (err instanceof StudioHttpError && err.retryAfterSec) {
+              headers["Retry-After"] = String(err.retryAfterSec);
+            }
             res.writeHead(status, headers);
-            res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+            res.end(
+              JSON.stringify({
+                ...(err instanceof StudioHttpError && err.body ? err.body : {}),
+                error: message,
+              }),
+            );
           }
         });
       });
@@ -236,6 +398,10 @@ export class StudioServer {
   async stop(timeoutMs = 10_000): Promise<void> {
     this.stopping = true;
     this.stopScheduler();
+    if (this.retentionTimer) {
+      clearInterval(this.retentionTimer);
+      this.retentionTimer = undefined;
+    }
     // Close SSE clients and stop the tail poller before shutting down.
     if (this.sseTimer) {
       clearInterval(this.sseTimer);
@@ -252,7 +418,7 @@ export class StudioServer {
 
     await this.awaitInFlightRuns(timeoutMs);
 
-    this.store.close();
+    await this.store.close();
     return new Promise((resolvePromise) => {
       if (this.server) {
         this.server.close(() => resolvePromise());
@@ -285,17 +451,7 @@ export class StudioServer {
       return;
     }
 
-    // Authentication (opt-in via STUDIO_AUTH_TOKEN / StudioServerOptions.authToken).
-    // Only two routes stay open: the static dashboard shell, which carries no
-    // data, and the Google OAuth callback, which a browser must reach by
-    // navigation and which is bound to a single-use `state` minted by an
-    // already-authenticated request.
-    const authExempt =
-      (method === "GET" && pathname === "/") ||
-      (method === "GET" && pathname === "/auth/google/callback");
-    if (!authExempt) this.authorize(req);
-
-    // 1. Static HTML Dashboard
+    // 1. Static HTML Dashboard (no data; stays open)
     if (method === "GET" && pathname === "/") {
       const html = renderStudioHtml();
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -303,28 +459,41 @@ export class StudioServer {
       return;
     }
 
-    // 1a. Google OAuth2 callback for adding additional Gmail accounts via Studio
+    // Request-scoped audit context + per-IP rate limiting (auth/connect abuse
+    // guard) for every non-static request.
+    const action = studioRateLimitAction(method, pathname);
+    const ip = clientIp(req);
+    const auditCtx: StudioAuditContext = { method, pathname, ip, recorded: false };
+    this.auditContexts.set(res, auditCtx);
+    this.enforceRateLimit(`ip:${ip ?? "unknown"}:${action}`, action);
+
+    // 1a. Google OAuth2 callback for adding additional Gmail accounts via Studio.
+    // Reached by browser navigation, so auth is bound to the single-use
+    // `state` minted by an already-authenticated `/api/accounts/connect` call.
     if (method === "GET" && pathname === "/auth/google/callback") {
       await this.handleGoogleOAuthCallback(req, res, parsedUrl);
       return;
     }
 
+    // Every remaining route requires an authenticated principal. Tenant access
+    // is derived from / checked against this principal, never trusted from the
+    // client-supplied tenantId/accountId.
+    this.enforceRateLimit(`ip:${ip ?? "unknown"}:auth`, "auth");
+    const session = await this.authenticateRequest(req);
+    auditCtx.session = session;
+    this.enforceRateLimit(`user:${session.userId}:${action}`, action);
+
     // 2. GET /api/status
     if (method === "GET" && pathname === "/api/status") {
-      const gateway = new GatewayClient({
-        baseUrl: this.config.GATEWAY_URL,
-        apiKey: this.config.GATEWAY_API_KEY,
-        timeoutMs: 1500,
-        fetchImpl: this.fetchImpl,
-      });
-
-      const health = await gateway.health().catch(() => null);
-      const gatewayHealthy = Boolean(health && health.ready.ok);
-
       const env = this.envFallback();
-      const activeAccountId = this.accountStore.getActiveAccountId(env);
+      const globalActive = this.accountStore.getActiveAccountId(env);
+      const activeAccountId = this.canAccessTenant(session, globalActive)
+        ? globalActive
+        : this.defaultTenantForSession(session);
       await this.ensureAccountProfile(activeAccountId);
-      const accounts = this.accountStore.listAccounts(env);
+      const accounts = this.accountStore
+        .listAccounts(env)
+        .filter((acc) => this.canAccessTenant(session, acc.id));
       const activeAccount = accounts.find((a) => a.id === activeAccountId);
 
       const status: StudioStatusResponse = {
@@ -332,26 +501,36 @@ export class StudioServer {
         version: "0.1.0",
         provider: this.config.AGENT_PROVIDER,
         model: this.config.AGENT_MODEL,
-        gatewayUrl: this.config.GATEWAY_URL,
-        gatewayHealthy,
+        llmBaseUrl: this.config.LLM_BASE_URL,
+        llmConfigured: Boolean(this.config.LLM_BASE_URL),
         gmailConfigured: Boolean(activeAccount?.configured),
         oauthClientConfigured: Boolean(env.GMAIL_CLIENT_ID && env.GMAIL_CLIENT_SECRET),
         activeAccountId,
         activeAccountLabel: activeAccount?.label ?? activeAccountId,
         activeEmailAddress: activeAccount?.emailAddress,
         accountCount: accounts.length,
-        dataDir: this.dataDir,
+        dataDir: session.isAdmin ? this.dataDir : "",
+        usage: this.usageState(session.userId),
       };
 
       this.sendJson(res, 200, status);
       return;
     }
 
-    // 2a. GET /api/accounts — list all configured/discovered Gmail accounts (tokens stripped)
+    // 2.1 GET /api/usage — current user's daily/monthly usage and budget state
+    if (method === "GET" && pathname === "/api/usage") {
+      this.sendJson(res, 200, { ok: true, ...this.usageState(session.userId) });
+      return;
+    }
+
+    // 2a. GET /api/accounts — list authorized Gmail accounts (tokens stripped)
     if (method === "GET" && pathname === "/api/accounts") {
       const env = this.envFallback();
-      const accounts = await this.buildAccountList();
-      const activeAccountId = this.accountStore.getActiveAccountId(env);
+      const accounts = await this.buildAccountList(session);
+      const globalActive = this.accountStore.getActiveAccountId(env);
+      const activeAccountId = this.canAccessTenant(session, globalActive)
+        ? globalActive
+        : this.defaultTenantForSession(session);
       this.sendJson(res, 200, {
         activeAccountId,
         oauthClientConfigured: Boolean(env.GMAIL_CLIENT_ID && env.GMAIL_CLIENT_SECRET),
@@ -362,13 +541,25 @@ export class StudioServer {
 
     // 2b. POST /api/accounts/select — switch active Gmail account
     if (method === "POST" && pathname === "/api/accounts/select") {
-      const body = (await this.readJsonBody(req)) as { accountId?: string };
+      const body = ((await this.readJsonBody(req)) ?? {}) as {
+        accountId?: string;
+        reason?: string;
+      };
       if (!body.accountId || !body.accountId.trim()) {
         this.sendJson(res, 400, { ok: false, error: "accountId is required." });
         return;
       }
       const env = this.envFallback();
-      const selected = this.accountStore.setActiveAccount(body.accountId, env);
+      const targetId = this.accountStore.resolveAccountId(body.accountId, env);
+      this.assertTenantAuthorized(session, targetId);
+      this.setAuditTarget(res, {
+        tenantId: targetId,
+        accountId: targetId,
+        reason: body.reason,
+        details: { operation: "select_account" },
+      });
+      this.enforceAccountRateLimit(targetId, "accounts");
+      const selected = this.accountStore.setActiveAccount(targetId, env);
       await this.ensureAccountProfile(selected.id);
       const refreshed =
         this.accountStore.listAccounts(env).find((a) => a.id === selected.id) ?? selected;
@@ -382,8 +573,29 @@ export class StudioServer {
 
     // 2c. POST /api/accounts/connect — generate Google OAuth URL for adding another Gmail account
     if (method === "POST" && pathname === "/api/accounts/connect") {
-      const body = (await this.readJsonBody(req)) as { accountId?: string; label?: string };
+      const body = ((await this.readJsonBody(req)) ?? {}) as {
+        accountId?: string;
+        label?: string;
+        reason?: string;
+      };
       const env = this.envFallback();
+
+      let targetAccountId: string | undefined;
+      if (body.accountId?.trim()) {
+        const resolved = this.accountStore.resolveAccountId(body.accountId, env);
+        this.assertTenantAuthorized(session, resolved);
+        targetAccountId = resolved;
+      } else if (session.tenantIds !== "*") {
+        targetAccountId = this.defaultTenantForSession(session);
+      }
+      this.setAuditTarget(res, {
+        tenantId: targetAccountId,
+        accountId: targetAccountId,
+        reason: body.reason,
+        details: { label: body.label },
+      });
+      if (targetAccountId) this.enforceAccountRateLimit(targetAccountId, "connect");
+
       if (!env.GMAIL_CLIENT_ID || !env.GMAIL_CLIENT_SECRET) {
         this.sendJson(res, 400, {
           ok: false,
@@ -398,64 +610,82 @@ export class StudioServer {
         if (now - v.createdAt > 15 * 60_000) this.pendingOAuthStates.delete(k);
       }
 
+      let redirectUri: string;
+      try {
+        redirectUri = resolveGmailRedirectUri({
+          configured: this.configuredRedirectUri,
+          defaultLocal: `http://localhost:${this.actualPort ?? this.port}/auth/google/callback`,
+          requireConfigured: !this.localOnly,
+          requiredPath: "/auth/google/callback",
+        });
+      } catch (err) {
+        this.sendJson(res, 400, {
+          ok: false,
+          error: redactText(err instanceof Error ? err.message : String(err)),
+        });
+        return;
+      }
+
       const state = randomUUID();
-      const port = this.actualPort ?? this.port;
-      const redirectUri = `http://localhost:${port}/auth/google/callback`;
+      const pkce = createPkcePair();
       this.pendingOAuthStates.set(state, {
-        accountId: body.accountId?.trim() || undefined,
+        accountId: targetAccountId,
         label: body.label?.trim() || undefined,
+        userId: session.userId,
         redirectUri,
+        codeVerifier: pkce.verifier,
         createdAt: now,
       });
 
-      const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-      authUrl.searchParams.set("client_id", env.GMAIL_CLIENT_ID);
-      authUrl.searchParams.set("redirect_uri", redirectUri);
-      authUrl.searchParams.set("response_type", "code");
-      authUrl.searchParams.set(
-        "scope",
-        "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.labels",
-      );
-      authUrl.searchParams.set("access_type", "offline");
-      authUrl.searchParams.set("prompt", "consent select_account");
-      authUrl.searchParams.set("state", state);
+      const authUrl = buildGmailAuthUrl({
+        clientId: env.GMAIL_CLIENT_ID,
+        redirectUri,
+        state,
+        pkce,
+        scopes: resolveGmailOAuthScopes(this.config.GMAIL_OAUTH_SCOPE_PROFILE),
+      });
 
       this.sendJson(res, 200, {
         ok: true,
-        authUrl: authUrl.toString(),
+        authUrl,
         redirectUri,
+        scopeProfile: this.config.GMAIL_OAUTH_SCOPE_PROFILE,
       });
       return;
     }
 
-    // 2d. POST /api/accounts/remove or DELETE /api/accounts/:id
+    // 2d. POST /api/accounts/remove or DELETE /api/accounts/:id — disconnect
     if (method === "POST" && pathname === "/api/accounts/remove") {
-      const body = (await this.readJsonBody(req)) as { accountId?: string };
+      const body = ((await this.readJsonBody(req)) ?? {}) as {
+        accountId?: string;
+        reason?: string;
+      };
       const accountId = body.accountId?.trim();
       if (!accountId) {
         this.sendJson(res, 400, { ok: false, error: "accountId is required." });
         return;
       }
-      const removed = this.accountStore.removeAccount(accountId);
-      const env = this.envFallback();
-      const activeAccountId = this.accountStore.getActiveAccountId(env);
-      this.sendJson(res, 200, { ok: removed, removed, activeAccountId });
+      const targetId = parseTenantParam(accountId);
+      this.assertTenantAuthorized(session, targetId);
+      this.setAuditTarget(res, { tenantId: targetId, accountId: targetId, reason: body.reason });
+      this.enforceAccountRateLimit(targetId, "accounts");
+      await this.handleDisconnectAccount(session, targetId, res);
       return;
     }
 
     const deleteAccountMatch = pathname.match(/^\/api\/accounts\/([^/]+)$/);
     if (method === "DELETE" && deleteAccountMatch) {
-      const accountId = decodeURIComponent(deleteAccountMatch[1]!);
-      const removed = this.accountStore.removeAccount(accountId);
-      const env = this.envFallback();
-      const activeAccountId = this.accountStore.getActiveAccountId(env);
-      this.sendJson(res, 200, { ok: removed, removed, activeAccountId });
+      const accountId = parseTenantParam(decodeURIComponent(deleteAccountMatch[1]!));
+      this.assertTenantAuthorized(session, accountId);
+      this.setAuditTarget(res, { tenantId: accountId, accountId });
+      this.enforceAccountRateLimit(accountId, "accounts");
+      await this.handleDisconnectAccount(session, accountId, res);
       return;
     }
 
     // 3. GET /api/tenants (backward-compatible alias enriched with account metadata)
     if (method === "GET" && pathname === "/api/tenants") {
-      const accounts = await this.buildAccountList();
+      const accounts = await this.buildAccountList(session);
       const tenants: StudioTenantSummary[] = accounts.map((a) => ({
         id: a.id,
         label: a.label,
@@ -472,14 +702,14 @@ export class StudioServer {
 
     // 4. GET /api/triage/records
     if (method === "GET" && pathname === "/api/triage/records") {
-      const tenant = parsedUrl.searchParams.get("tenant") || "personal";
+      const tenant = this.resolveQueryTenant(session, parsedUrl.searchParams.get("tenant"));
       const limit = parseInt(parsedUrl.searchParams.get("limit") || "50", 10);
       const offset = parseInt(parsedUrl.searchParams.get("offset") || "0", 10);
       const category = parsedUrl.searchParams.get("category") || undefined;
       const status = parsedUrl.searchParams.get("status") || undefined;
       const search = parsedUrl.searchParams.get("search") || undefined;
 
-      const records = this.store.listRecords(tenant, {
+      const records = await this.store.listRecords(tenant, {
         limit,
         offset,
         category,
@@ -487,9 +717,7 @@ export class StudioServer {
         search,
       });
 
-      const total = this.store.countRecords
-        ? this.store.countRecords(tenant, { category, status, search })
-        : records.length;
+      const total = await this.store.countRecords(tenant, { category, status, search });
 
       this.sendJson(res, 200, { tenant, records, total, limit, offset });
       return;
@@ -497,14 +725,15 @@ export class StudioServer {
 
     // 5. GET /api/triage/stats
     if (method === "GET" && pathname === "/api/triage/stats") {
-      const tenant = parsedUrl.searchParams.get("tenant") || "personal";
-      const stats = this.store.getStats(tenant);
+      const tenant = this.resolveQueryTenant(session, parsedUrl.searchParams.get("tenant"));
+      const stats = await this.store.getStats(tenant);
       this.sendJson(res, 200, { tenant, stats });
       return;
     }
 
-    // 6. GET /api/runs
+    // 6. GET /api/runs (global trace index; local-admin only)
     if (method === "GET" && pathname === "/api/runs") {
+      this.assertAdmin(session, "run traces");
       const agent = parsedUrl.searchParams.get("agent") || undefined;
       const statusParam = parsedUrl.searchParams.get("status");
       const status = statusParam === "ok" || statusParam === "failed" ? statusParam : undefined;
@@ -515,8 +744,9 @@ export class StudioServer {
       return;
     }
 
-    // 7. GET /api/runs/:runId
+    // 7. GET /api/runs/:runId (global trace record; local-admin only)
     if (method === "GET" && pathname.startsWith("/api/runs/")) {
+      this.assertAdmin(session, "run traces");
       const runId = pathname.slice("/api/runs/".length).trim();
       const run = await this.tracer.getRun(runId);
       if (!run) {
@@ -529,11 +759,8 @@ export class StudioServer {
 
     // 8. POST /api/cleanup/run
     if (method === "POST" && pathname === "/api/cleanup/run") {
-      const body = (await this.readJsonBody(req)) as CleanupRunRequest;
-      const env = this.envFallback();
-      const rawAccount =
-        body.accountId || body.tenantId || this.accountStore.getActiveAccountId(env);
-      const tenantId = this.accountStore.resolveAccountId(rawAccount, env);
+      const body = ((await this.readJsonBody(req)) ?? {}) as CleanupRunRequest;
+      const tenantId = this.resolveBodyTenant(session, body.accountId || body.tenantId);
       const batchSize = Math.max(1, Math.min(body.batchSize || 10, 50));
       const maxTotalMessages = body.maxTotalMessages || 10;
       const query = body.query || "label:INBOX";
@@ -542,7 +769,26 @@ export class StudioServer {
       const delayMs = body.delayMs ?? 200;
       const allowArchiving = body.allowArchiving ?? false;
 
-      const { agent, creds } = this.createAgentForAccount(tenantId);
+      this.setAuditTarget(res, {
+        action: "cleanup.run",
+        tenantId,
+        accountId: tenantId,
+        reason: body.reason,
+        details: { dryRun, batchSize, maxTotalMessages, query, resume, allowArchiving },
+      });
+      if (this.config.GMAIL_OAUTH_SCOPE_PROFILE === "readonly" && !dryRun) {
+        this.sendJson(res, 400, {
+          ok: false,
+          error:
+            "GMAIL_OAUTH_SCOPE_PROFILE=readonly disables non-dry-run cleanup. Set the profile to modify and reconnect the account to enable Gmail changes.",
+        });
+        return;
+      }
+      this.enforceAccountRateLimit(tenantId, "cleanup");
+      // Hard stop before spending any tokens/Gmail calls if the user's budget is exhausted.
+      this.enforceBudgetOrThrow(session.userId);
+
+      const { agent, creds } = this.createAgentForAccount(tenantId, session.userId);
       if (!creds.configured) {
         this.sendJson(res, 400, {
           ok: false,
@@ -596,15 +842,43 @@ export class StudioServer {
               // and on the SSE stream (SQLite is the single event source of truth).
               onAgentEvent: createStoreEventSink(this.store),
               tenantId,
+              onUsage: async (usage) => {
+                const costUsd = calculateModelCost(this.config.AGENT_MODEL, usage);
+                this.usageLedger.add(session.userId, {
+                  llmTokens: usage.total_tokens,
+                  costUsd,
+                  tenantId,
+                });
+              },
+              checkBudget: () => {
+                const check = this.usageLedger.checkLimits(session.userId, this.usageLimits);
+                return check.allowed ? undefined : check.error;
+              },
             },
           ),
         );
 
+        this.audit(res, "cleanup.run", {
+          result: report.ok ? "ok" : "error",
+          tenantId,
+          accountId: tenantId,
+          reason: body.reason ?? "operator_requested",
+          dryRun,
+          batchSize,
+          maxTotalMessages,
+          query,
+          runId: report.runId,
+          processed: report.totalProcessed,
+          scanned: report.totalScanned,
+          skipped: report.totalSkipped,
+          tokens: report.usage.total_tokens,
+          ...(report.error ? { error: redactText(report.error) } : {}),
+        });
         this.sendJson(res, 200, { ok: report.ok, report });
       } catch (err) {
         this.sendJson(res, 500, {
           ok: false,
-          error: err instanceof Error ? err.message : String(err),
+          error: redactText(err instanceof Error ? err.message : String(err)),
         });
       } finally {
         this.activeRuns.delete(tenantId);
@@ -614,9 +888,9 @@ export class StudioServer {
 
     // 9. GET /api/triage/runs
     if (method === "GET" && pathname === "/api/triage/runs") {
-      const tenantId = parsedUrl.searchParams.get("tenant") || "personal";
+      const tenantId = this.resolveQueryTenant(session, parsedUrl.searchParams.get("tenant"));
       const limit = parseInt(parsedUrl.searchParams.get("limit") || "50", 10);
-      const runs = this.store.listRuns ? this.store.listRuns(tenantId, limit) : [];
+      const runs = await this.store.listRuns(tenantId, limit);
       this.sendJson(res, 200, { tenant: tenantId, runs });
       return;
     }
@@ -624,9 +898,9 @@ export class StudioServer {
     // 9a. GET /api/triage/runs/:runId — persisted run summary
     const triageRunMatch = pathname.match(/^\/api\/triage\/runs\/([^/]+)$/);
     if (method === "GET" && triageRunMatch) {
-      const tenantId = parsedUrl.searchParams.get("tenant") || "personal";
+      const tenantId = this.resolveQueryTenant(session, parsedUrl.searchParams.get("tenant"));
       const runId = decodeURIComponent(triageRunMatch[1]!);
-      const run = this.store.getRun?.(tenantId, runId);
+      const run = await this.store.getRun(tenantId, runId);
       if (!run) {
         this.sendJson(res, 404, {
           error: `Triage run "${runId}" not found for tenant "${tenantId}"`,
@@ -640,61 +914,99 @@ export class StudioServer {
     // 9b. GET /api/triage/runs/:runId/events — persisted AgentEvent history
     const triageRunEventsMatch = pathname.match(/^\/api\/triage\/runs\/([^/]+)\/events$/);
     if (method === "GET" && triageRunEventsMatch) {
-      const tenantId = parsedUrl.searchParams.get("tenant") || "personal";
+      const tenantId = this.resolveQueryTenant(session, parsedUrl.searchParams.get("tenant"));
       const runId = decodeURIComponent(triageRunEventsMatch[1]!);
-      if (!this.store.listEvents) {
-        this.sendJson(res, 404, { error: "Event history is not available for this store" });
-        return;
-      }
       const includeDescendants =
         parsedUrl.searchParams.get("includeDescendants") === "true" ||
         parsedUrl.searchParams.get("includeDescendants") === "1";
       const limit = parseInt(parsedUrl.searchParams.get("limit") || "1000", 10);
-      const events = this.store.listEvents(tenantId, runId, { includeDescendants, limit });
+      const events = await this.store.listEvents(tenantId, runId, {
+        includeDescendants,
+        limit,
+      });
       this.sendJson(res, 200, { tenant: tenantId, runId, includeDescendants, events });
       return;
     }
 
     // 9c. GET /api/events/stream — SSE live tail of persisted AgentEvents
     if (method === "GET" && pathname === "/api/events/stream") {
-      this.handleEventsStream(req, res, parsedUrl);
+      await this.handleEventsStream(req, res, parsedUrl, session);
       return;
     }
 
     // 9d. GET /api/triage/orphans — runs stuck in "running" past the cutoff
     if (method === "GET" && pathname === "/api/triage/orphans") {
-      this.handleListOrphans(res, parsedUrl);
+      await this.handleListOrphans(res, parsedUrl, session);
       return;
     }
 
     // 9e. POST /api/triage/orphans/reap — mark stale running runs as failed
     if (method === "POST" && pathname === "/api/triage/orphans/reap") {
       const body = (await this.readJsonBody(req)) as unknown;
-      this.handleReapOrphans(res, body);
+      await this.handleReapOrphans(res, body, session);
       return;
     }
 
     // 10. POST /api/rollback
     if (method === "POST" && pathname === "/api/rollback") {
-      const body = (await this.readJsonBody(req)) as {
+      const body = ((await this.readJsonBody(req)) ?? {}) as {
         accountId?: string;
         tenantId?: string;
         runId?: string;
         messageId?: string;
+        reason?: string;
       };
-      const env = this.envFallback();
-      const rawAccount =
-        body.accountId || body.tenantId || this.accountStore.getActiveAccountId(env);
-      const tenantId = this.accountStore.resolveAccountId(rawAccount, env);
-      const { agent } = this.createAgentForAccount(tenantId);
+      const tenantId = this.resolveBodyTenant(session, body.accountId || body.tenantId);
+      this.setAuditTarget(res, {
+        action: "triage.rollback",
+        tenantId,
+        accountId: tenantId,
+        reason: body.reason,
+        details: { runId: body.runId, messageId: body.messageId },
+      });
+      if (this.config.GMAIL_OAUTH_SCOPE_PROFILE === "readonly") {
+        this.sendJson(res, 400, {
+          ok: false,
+          error:
+            "GMAIL_OAUTH_SCOPE_PROFILE=readonly disables rollback mutations. Set the profile to modify and reconnect the account.",
+        });
+        return;
+      }
+      this.enforceAccountRateLimit(tenantId, "rollback");
+      this.enforceBudgetOrThrow(session.userId);
+      const { agent } = this.createAgentForAccount(tenantId, session.userId);
 
+      // Explicit local operator action: the rollback button is the approval.
+      const rollbackOpts = { approvalHandler: async () => true };
       try {
         if (body.runId) {
-          const result = await agent.rollbackRun(tenantId, body.runId, this.store);
+          const result = await agent.rollbackRun(tenantId, body.runId, this.store, rollbackOpts);
+          this.audit(res, "triage.rollback", {
+            result: result.totalFailed === 0 ? "ok" : "error",
+            tenantId,
+            accountId: tenantId,
+            reason: body.reason ?? "operator_requested",
+            runId: body.runId,
+            rolledBack: result.totalRolledBack,
+            failed: result.totalFailed,
+          });
           this.sendJson(res, 200, { ok: true, result });
           return;
         } else if (body.messageId) {
-          const result = await agent.rollbackEmail(tenantId, body.messageId, this.store);
+          const result = await agent.rollbackEmail(
+            tenantId,
+            body.messageId,
+            this.store,
+            rollbackOpts,
+          );
+          this.audit(res, "triage.rollback", {
+            result: result.success ? "ok" : "error",
+            tenantId,
+            accountId: tenantId,
+            reason: body.reason ?? "operator_requested",
+            messageId: body.messageId,
+            ...(result.error ? { error: redactText(result.error) } : {}),
+          });
           this.sendJson(res, 200, { ok: result.success, result });
           return;
         } else {
@@ -707,7 +1019,7 @@ export class StudioServer {
       } catch (err) {
         this.sendJson(res, 500, {
           ok: false,
-          error: err instanceof Error ? err.message : String(err),
+          error: redactText(err instanceof Error ? err.message : String(err)),
         });
         return;
       }
@@ -715,12 +1027,13 @@ export class StudioServer {
 
     // 11. POST /api/triage/approve — Human-in-the-Loop single action approval
     if (method === "POST" && pathname === "/api/triage/approve") {
-      await this.handleApproveAction(req, res);
+      await this.handleApproveAction(req, res, session);
       return;
     }
 
-    // 12. Scheduler endpoints (GET /api/scheduler, POST /api/scheduler/start, POST /api/scheduler/stop)
+    // 12. Scheduler endpoints (process-global loop; local-admin only)
     if (method === "GET" && pathname === "/api/scheduler") {
+      this.assertAdmin(session, "the scheduler");
       this.sendJson(res, 200, { ok: true, status: this.schedulerStatus });
       return;
     }
@@ -759,9 +1072,33 @@ export class StudioServer {
     }
 
     if (method === "POST" && pathname === "/api/scheduler/start") {
-      const body = (await this.readJsonBody(req)) as StudioSchedulerOptions;
+      this.assertAdmin(session, "the scheduler");
+      const body = ((await this.readJsonBody(req)) ?? {}) as StudioSchedulerOptions;
+      const tenantId = this.resolveBodyTenant(session, body.accountId || body.tenantId);
+      this.setAuditTarget(res, {
+        action: "scheduler.start",
+        tenantId,
+        accountId: tenantId,
+        reason: body.reason,
+        details: {
+          intervalMinutes: body.intervalMinutes,
+          schedule: body.schedule,
+          dryRun: body.dryRun,
+          allowArchiving: body.allowArchiving,
+        },
+      });
+      const effectiveSchedulerDryRun = body.dryRun ?? this.schedulerStatus.dryRun;
+      if (this.config.GMAIL_OAUTH_SCOPE_PROFILE === "readonly" && !effectiveSchedulerDryRun) {
+        this.sendJson(res, 400, {
+          ok: false,
+          error:
+            "GMAIL_OAUTH_SCOPE_PROFILE=readonly disables non-dry-run scheduler mutations. Set the profile to modify and reconnect the account.",
+        });
+        return;
+      }
+      this.enforceAccountRateLimit(tenantId, "scheduler");
       try {
-        const status = this.startScheduler(body);
+        const status = this.startScheduler({ ...body, tenantId, accountId: tenantId });
         this.sendJson(res, 200, { ok: true, status });
       } catch (err) {
         if (err instanceof InvalidCronExpressionError) {
@@ -774,8 +1111,29 @@ export class StudioServer {
     }
 
     if (method === "POST" && pathname === "/api/scheduler/stop") {
+      this.assertAdmin(session, "the scheduler");
+      this.setAuditTarget(res, {
+        action: "scheduler.stop",
+        tenantId: this.schedulerStatus.tenantId,
+        accountId: this.schedulerStatus.accountId,
+      });
       const status = this.stopScheduler();
       this.sendJson(res, 200, { ok: true, status });
+      return;
+    }
+
+    // 13. POST /api/maintenance/retention — run the deletion job on demand (admin)
+    if (method === "POST" && pathname === "/api/maintenance/retention") {
+      const body = ((await this.readJsonBody(req)) ?? {}) as { reason?: string };
+      this.setAuditTarget(res, { reason: body.reason });
+      this.assertAdmin(session, "retention maintenance");
+      const result = await this.runRetentionJob({ audit: false });
+      this.audit(res, "maintenance.retention", {
+        result: "ok",
+        reason: body.reason ?? "operator_requested",
+        ...result,
+      });
+      this.sendJson(res, 200, { ok: true, result });
       return;
     }
 
@@ -836,48 +1194,319 @@ export class StudioServer {
     }
   }
 
-  /**
-   * Enforces the shared Studio token when one is configured. Accepts either
-   * `Authorization: Bearer <token>` (CLI, curl, tests) or the `studio_token`
-   * cookie the dashboard installs from `/?token=…` (EventSource cannot set
-   * headers, so the cookie is the browser credential). SameSite=Strict plus
-   * the same-origin `Origin` guard keep the cookie from being replayed
-   * cross-site.
-   */
-  private authorize(req: IncomingMessage): void {
-    if (!this.authToken) return;
+  private async runRetentionJob(opts?: {
+    actor?: string;
+    reason?: string;
+    audit?: boolean;
+  }): Promise<RetentionJobResult> {
+    const now = new Date();
+    let eventsPruned = 0;
+    let runsPruned = 0;
+    let traceRunsPruned = 0;
+    const tenantIds = await this.store.listTenantIds();
 
-    const header = req.headers.authorization ?? "";
-    const bearerMatch = header.match(/^Bearer\s+(.+)$/i);
-    const presented = bearerMatch?.[1]?.trim() || cookieToken(req);
+    if (this.eventRetentionDays > 0) {
+      const cutoff = new Date(now.getTime() - this.eventRetentionDays * 86_400_000).toISOString();
+      for (const tenantId of tenantIds) {
+        try {
+          eventsPruned += await this.store.pruneEvents(tenantId, cutoff);
+        } catch {
+          // Per-tenant retention failure never blocks the rest of the job.
+        }
+      }
+    }
+    if (this.runRetentionDays > 0) {
+      const cutoff = new Date(now.getTime() - this.runRetentionDays * 86_400_000).toISOString();
+      for (const tenantId of tenantIds) {
+        try {
+          runsPruned += await this.store.pruneRuns(tenantId, cutoff);
+        } catch {
+          // Per-tenant retention failure never blocks the rest of the job.
+        }
+      }
+      traceRunsPruned = await this.tracer.pruneOlderThan(cutoff);
+    }
 
-    if (!presented || !tokensMatch(presented, this.authToken)) {
+    const result: RetentionJobResult = {
+      eventsPruned,
+      runsPruned,
+      traceRunsPruned,
+      eventRetentionDays: this.eventRetentionDays,
+      runRetentionDays: this.runRetentionDays,
+      ranAt: now.toISOString(),
+    };
+    const totalPruned = eventsPruned + runsPruned + traceRunsPruned;
+    if (opts?.audit !== false && totalPruned > 0) {
+      this.auditLog.record({
+        action: "maintenance.retention",
+        actor: opts?.actor ?? "system",
+        reason: opts?.reason ?? "scheduled_retention",
+        result: "ok",
+        ...result,
+      });
+    }
+    return result;
+  }
+
+  private enforceRateLimit(key: string, action: StudioRateLimitAction): void {
+    const rule = this.rateLimitRules[action];
+    const result = this.rateLimiter.consume(key, rule);
+    if (!result.allowed) {
+      const retryAfterSec = Math.max(1, Math.ceil(result.retryAfterMs / 1000));
       throw new StudioHttpError(
-        401,
-        "Studio requires a valid access token (Authorization: Bearer <STUDIO_AUTH_TOKEN>).",
+        429,
+        `Rate limit exceeded for ${action}. Retry after ${retryAfterSec}s.`,
+        retryAfterSec,
       );
     }
   }
 
-  private sendJson(res: ServerResponse, status: number, data: unknown): void {
-    res.writeHead(status, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(data));
+  private enforceAccountRateLimit(tenantId: string, action: StudioRateLimitAction): void {
+    this.enforceRateLimit(`account:${tenantId}:${action}`, action);
   }
 
-  /** Tenant directories that hold a triage.db (both known layouts). */
-  private discoverTenantIds(): string[] {
-    const candidateDirs = [this.dataDir, resolve(this.dataDir, "tenants")];
-    const tenantIds: string[] = [];
-    for (const dir of candidateDirs) {
-      if (!existsSync(dir)) continue;
-      const entries = readdirSync(dir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (entry.isDirectory() && existsSync(resolve(dir, entry.name, "triage.db"))) {
-          if (!tenantIds.includes(entry.name)) tenantIds.push(entry.name);
-        }
+  private setAuditTarget(
+    res: ServerResponse,
+    patch: {
+      action?: string;
+      tenantId?: string;
+      accountId?: string;
+      reason?: string;
+      details?: Record<string, unknown>;
+    },
+  ): void {
+    const ctx = this.auditContexts.get(res);
+    if (!ctx) return;
+    const target = (ctx.target ??= {});
+    if (patch.action) target.action = patch.action;
+    if (patch.tenantId) target.tenantId = patch.tenantId;
+    if (patch.accountId) target.accountId = patch.accountId;
+    if (patch.reason !== undefined) target.reason = patch.reason;
+    if (patch.details) target.details = { ...(target.details ?? {}), ...patch.details };
+  }
+
+  /** Explicitly records one audit entry for the current request and marks it recorded. */
+  private audit(
+    res: ServerResponse,
+    action: string,
+    entry: Omit<AuditEntry, "ts" | "action" | "actor"> & { actor?: string },
+  ): AuditEntry {
+    const ctx = this.auditContexts.get(res);
+    const ts = new Date().toISOString();
+    const { reason: entryReason, ...rest } = entry;
+    const reason =
+      typeof entryReason === "string" ? entryReason : (ctx?.target?.reason ?? "operator_requested");
+    const safe = this.auditLog.record({
+      ts,
+      action,
+      actor: entry.actor ?? ctx?.session?.userId ?? "anonymous",
+      ...(ctx?.ip ? { ip: ctx.ip } : {}),
+      ...(ctx?.target?.tenantId ? { tenantId: ctx.target.tenantId } : {}),
+      ...(ctx?.target?.accountId ? { accountId: ctx.target.accountId } : {}),
+      ...(ctx?.target?.details ?? {}),
+      ...rest,
+      reason,
+    });
+    if (ctx) ctx.recorded = true;
+    return safe;
+  }
+
+  private recordAutoAudit(res: ServerResponse, status: number, data?: unknown): void {
+    const ctx = this.auditContexts.get(res);
+    if (!ctx || ctx.recorded || !isMutatingRequest(ctx.method, ctx.pathname)) return;
+    ctx.recorded = true;
+    const result =
+      status < 400
+        ? "ok"
+        : status === 429
+          ? "rate_limited"
+          : status === 401 || status === 403
+            ? "denied"
+            : "error";
+    const action = ctx.target?.action ?? auditActionForRequest(ctx.method, ctx.pathname);
+    const errorMessage =
+      data && typeof data === "object" && typeof (data as { error?: unknown }).error === "string"
+        ? redactText((data as { error: string }).error)
+        : undefined;
+    this.auditLog.record({
+      action,
+      actor: ctx.session?.userId ?? "anonymous",
+      ...(ctx.ip ? { ip: ctx.ip } : {}),
+      ...(ctx.target?.tenantId ? { tenantId: ctx.target.tenantId } : {}),
+      ...(ctx.target?.accountId ? { accountId: ctx.target.accountId } : {}),
+      reason: ctx.target?.reason ?? "operator_requested",
+      result,
+      status,
+      ...(ctx.target?.details ?? {}),
+      ...(errorMessage ? { error: errorMessage } : {}),
+    });
+  }
+
+  private usageState(userId: string): StudioUsageState {
+    const check = this.usageLedger.checkLimits(userId, this.usageLimits);
+    return {
+      ...check.snapshot,
+      limits: this.usageLimits,
+      allowed: check.allowed,
+      violations: check.violations,
+    };
+  }
+
+  private enforceBudgetOrThrow(userId: string): void {
+    const check = this.usageLedger.checkLimits(userId, this.usageLimits);
+    if (check.allowed) return;
+    const snapshot = check.snapshot;
+    throw new StudioHttpError(402, check.error ?? "Usage budget exceeded.", undefined, {
+      ok: false,
+      code: "budget_exceeded",
+      userId,
+      usage: {
+        day: snapshot.day,
+        month: snapshot.month,
+        daily: snapshot.daily,
+        monthly: snapshot.monthly,
+      },
+      limits: this.usageLimits,
+      violations: check.violations,
+    });
+  }
+
+  private guardGmailQuota(userId: string): void {
+    const check = this.usageLedger.checkLimits(userId, this.usageLimits);
+    if (!check.allowed) {
+      throw new GmailError(
+        429,
+        `${check.error ?? "Usage budget exceeded."} (Gmail request blocked)`,
+        true,
+      );
+    }
+    this.usageLedger.add(userId, { gmailCalls: 1 });
+  }
+
+  /**
+   * Resolves the authenticated principal for a request.
+   *
+   * - With `StudioAuthenticator` (public/multi-user mode): the authenticator
+   *   returns the user identity and its authorized tenant IDs; a missing
+   *   principal yields `401`.
+   * - Without it, only loopback local-admin mode is allowed: the optional
+   *   shared token (bearer or `studio_token` cookie) gates access to a single
+   *   wildcard local-admin principal. Non-loopback binds fail closed and
+   *   require the per-user authenticator.
+   */
+  private async authenticateRequest(req: IncomingMessage): Promise<StudioPrincipal> {
+    if (this.authenticator) {
+      let principal: StudioPrincipal | undefined;
+      try {
+        principal = await this.authenticator(req);
+      } catch {
+        principal = undefined;
+      }
+      if (!principal || typeof principal.userId !== "string" || !principal.userId.trim()) {
+        throw new StudioHttpError(401, "Studio session is missing or invalid.");
+      }
+      if (principal.tenantIds !== "*" && principal.tenantIds.length === 0) {
+        throw new StudioHttpError(403, "Studio session is not authorized for any tenant.");
+      }
+      if (principal.tenantIds === "*" && principal.isAdmin !== true) {
+        throw new StudioHttpError(
+          403,
+          'Wildcard tenant scope ("*") is reserved for local-admin sessions.',
+        );
+      }
+      return principal;
+    }
+
+    if (!this.localOnly) {
+      throw new StudioHttpError(
+        401,
+        "Public Studio requires a per-user authenticator; shared-token mode is local-admin only.",
+      );
+    }
+
+    if (this.authToken) {
+      const header = req.headers.authorization ?? "";
+      const bearerMatch = header.match(/^Bearer\s+(.+)$/i);
+      const presented = bearerMatch?.[1]?.trim() || cookieToken(req);
+
+      if (!presented || !tokensMatch(presented, this.authToken)) {
+        throw new StudioHttpError(
+          401,
+          "Studio requires a valid access token (Authorization: Bearer <STUDIO_AUTH_TOKEN>).",
+        );
       }
     }
-    return tenantIds;
+
+    return { userId: "local-admin", tenantIds: "*", isAdmin: true };
+  }
+
+  private canAccessTenant(session: StudioPrincipal, tenantId: string): boolean {
+    return session.tenantIds === "*" || session.tenantIds.includes(tenantId);
+  }
+
+  private assertTenantAuthorized(session: StudioPrincipal, tenantId: string): void {
+    if (!this.canAccessTenant(session, tenantId)) {
+      throw new StudioHttpError(
+        403,
+        `Forbidden: session "${session.userId}" may not access tenant "${tenantId}".`,
+      );
+    }
+  }
+
+  private assertAdmin(session: StudioPrincipal, resource: string): void {
+    if (session.tenantIds !== "*" || session.isAdmin !== true) {
+      throw new StudioHttpError(403, `Forbidden: ${resource} requires a local-admin session.`);
+    }
+  }
+
+  /** Default tenant for a session when the request omitted a tenant selector. */
+  private defaultTenantForSession(session: StudioPrincipal): string {
+    if (session.tenantIds === "*") return "personal";
+    const first = session.tenantIds[0];
+    if (!first) {
+      throw new StudioHttpError(403, "Studio session is not authorized for any tenant.");
+    }
+    const tenant = parseTenantParam(first);
+    this.assertTenantAuthorized(session, tenant);
+    return tenant;
+  }
+
+  /**
+   * Resolves a tenant query/body id and authorizes it against the session.
+   * Client-supplied ids are only a selector — never an authorization grant.
+   */
+  private resolveQueryTenant(session: StudioPrincipal, raw: string | null | undefined): string {
+    if (raw !== null && raw !== undefined && String(raw).trim() !== "") {
+      const tenant = parseTenantParam(String(raw));
+      this.assertTenantAuthorized(session, tenant);
+      return tenant;
+    }
+    return this.defaultTenantForSession(session);
+  }
+
+  /**
+   * Resolves an account/tenant reference from a request body (id or email) and
+   * authorizes it against the session. Missing values fall back to the
+   * local-admin active account or the session's primary tenant.
+   */
+  private resolveBodyTenant(session: StudioPrincipal, raw: string | null | undefined): string {
+    if (raw !== null && raw !== undefined && String(raw).trim() !== "") {
+      const resolved = this.accountStore.resolveAccountId(String(raw), this.envFallback());
+      this.assertTenantAuthorized(session, resolved);
+      return resolved;
+    }
+    if (session.tenantIds === "*") {
+      const active = parseTenantParam(this.accountStore.getActiveAccountId(this.envFallback()));
+      this.assertTenantAuthorized(session, active);
+      return active;
+    }
+    return this.defaultTenantForSession(session);
+  }
+
+  private sendJson(res: ServerResponse, status: number, data: unknown): void {
+    this.recordAutoAudit(res, status, data);
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(data));
   }
 
   private tenantDbPath(tenantId: string): string {
@@ -897,10 +1526,14 @@ export class StudioServer {
    * `started_at` predates the cutoff (their process died mid-run).
    * Read-only.
    */
-  private handleListOrphans(res: ServerResponse, parsedUrl: URL): void {
-    const tenantId = parsedUrl.searchParams.get("tenant") || "personal";
+  private async handleListOrphans(
+    res: ServerResponse,
+    parsedUrl: URL,
+    session: StudioPrincipal,
+  ): Promise<void> {
+    const tenantId = this.resolveQueryTenant(session, parsedUrl.searchParams.get("tenant"));
     const olderThanIso = this.olderThanIsoFromHours(parsedUrl.searchParams.get("olderThanHours"));
-    const runs = this.store.listOrphanRuns(tenantId, olderThanIso);
+    const runs = await this.store.listOrphanRuns(tenantId, olderThanIso);
     this.sendJson(res, 200, { tenant: tenantId, olderThanIso, runs });
   }
 
@@ -908,13 +1541,36 @@ export class StudioServer {
    * Reaps orphans: marks stale `running` runs as `failed` with
    * `errorKind: "orphaned"` and returns them in their new state.
    */
-  private handleReapOrphans(res: ServerResponse, body: unknown): void {
-    const opts = (body ?? {}) as { tenantId?: string; olderThanHours?: number };
-    const tenantId = opts.tenantId || "personal";
+  private async handleReapOrphans(
+    res: ServerResponse,
+    body: unknown,
+    session: StudioPrincipal,
+  ): Promise<void> {
+    const opts = (body ?? {}) as { tenantId?: string; olderThanHours?: number; reason?: string };
+    const tenantId = this.resolveQueryTenant(
+      session,
+      typeof opts.tenantId === "string" ? opts.tenantId : null,
+    );
+    this.setAuditTarget(res, {
+      action: "triage.orphans.reap",
+      tenantId,
+      accountId: tenantId,
+      reason: opts.reason,
+      details: { olderThanHours: opts.olderThanHours ?? 6 },
+    });
+    this.enforceAccountRateLimit(tenantId, "reap");
     const olderThanIso = this.olderThanIsoFromHours(
       opts.olderThanHours === undefined ? null : String(opts.olderThanHours),
     );
-    const reaped = this.store.reapOrphanRuns(tenantId, olderThanIso);
+    const reaped = await this.store.reapOrphanRuns(tenantId, olderThanIso);
+    this.audit(res, "triage.orphans.reap", {
+      result: "ok",
+      status: 200,
+      tenantId,
+      accountId: tenantId,
+      reason: opts.reason ?? "operator_requested",
+      reaped: reaped.map((r) => r.runId),
+    });
     this.sendJson(res, 200, { ok: true, tenant: tenantId, olderThanIso, reaped });
   }
 
@@ -925,6 +1581,14 @@ export class StudioServer {
    * when a cron expression can never fire.
    */
   startScheduler(opts?: StudioSchedulerOptions): StudioSchedulerStatus {
+    if (
+      this.config.GMAIL_OAUTH_SCOPE_PROFILE === "readonly" &&
+      (opts?.dryRun ?? this.schedulerStatus.dryRun) === false
+    ) {
+      throw new Error(
+        "GMAIL_OAUTH_SCOPE_PROFILE=readonly disables non-dry-run scheduler mutations.",
+      );
+    }
     const cron = opts?.schedule?.trim() ? parseCronExpression(opts.schedule) : undefined;
     if (cron && !cron.nextAfter(new Date())) {
       throw new InvalidCronExpressionError(
@@ -970,7 +1634,10 @@ export class StudioServer {
       const intervalMs = this.schedulerStatus.intervalMinutes * 60_000;
       this.schedulerTimer = setInterval(() => {
         this.executeScheduledRun().catch((err) => {
-          console.error("[Studio Scheduler Error]:", err);
+          console.error(
+            "[Studio Scheduler Error]:",
+            redactText(err instanceof Error ? err.message : String(err)),
+          );
         });
       }, intervalMs);
     }
@@ -1002,7 +1669,10 @@ export class StudioServer {
       this.schedulerTimer = undefined;
       if (this.schedulerStatus.running) {
         this.executeScheduledRun().catch((err) => {
-          console.error("[Studio Scheduler Error]:", err);
+          console.error(
+            "[Studio Scheduler Error]:",
+            redactText(err instanceof Error ? err.message : String(err)),
+          );
         });
         this.scheduleCronTick();
       }
@@ -1081,13 +1751,28 @@ export class StudioServer {
 
   /** Executes one scheduled cleanup. The caller has already claimed `activeRuns`. */
   private async runScheduledCleanup(tenantId: string): Promise<void> {
-    const { agent, creds } = this.createAgentForAccount(tenantId);
+    const scheduledUserId = "local-admin";
+    const { agent, creds } = this.createAgentForAccount(tenantId, scheduledUserId);
     if (creds.emailAddress) {
       this.schedulerStatus.emailAddress = creds.emailAddress;
     }
     const traceSink = this.tracer.createSink(`scheduler-${Date.now()}`);
 
     try {
+      const preBudget = this.usageLedger.checkLimits(scheduledUserId, this.usageLimits);
+      if (!preBudget.allowed) {
+        this.schedulerStatus.lastError = preBudget.error;
+        this.auditLog.record({
+          action: "scheduler.run",
+          actor: scheduledUserId,
+          tenantId,
+          accountId: tenantId,
+          reason: "usage_budget_exceeded",
+          result: "denied",
+          error: redactText(preBudget.error ?? "Usage budget exceeded"),
+        });
+        return;
+      }
       const report = await agent.cleanupInbox(
         {
           tenantId,
@@ -1109,34 +1794,68 @@ export class StudioServer {
           onEvent: (event) => traceSink(event),
           onAgentEvent: createStoreEventSink(this.store),
           tenantId,
+          onUsage: async (usage) => {
+            const costUsd = calculateModelCost(this.config.AGENT_MODEL, usage);
+            this.usageLedger.add(scheduledUserId, {
+              llmTokens: usage.total_tokens,
+              costUsd,
+              tenantId,
+            });
+          },
+          checkBudget: () => {
+            const check = this.usageLedger.checkLimits(scheduledUserId, this.usageLimits);
+            return check.allowed ? undefined : check.error;
+          },
         },
       );
       this.schedulerStatus.lastReport = report;
-      this.schedulerStatus.lastError = undefined;
+      this.schedulerStatus.lastError = report.ok
+        ? undefined
+        : (report.error ?? "Scheduled cleanup failed");
     } catch (err) {
-      this.schedulerStatus.lastError = err instanceof Error ? err.message : String(err);
+      this.schedulerStatus.lastError = redactText(err instanceof Error ? err.message : String(err));
     } finally {
       this.activeRuns.delete(tenantId);
     }
   }
 
-  private async handleApproveAction(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const body = (await this.readJsonBody(req)) as {
+  private async handleApproveAction(
+    req: IncomingMessage,
+    res: ServerResponse,
+    session: StudioPrincipal,
+  ): Promise<void> {
+    const body = ((await this.readJsonBody(req)) ?? {}) as {
       accountId?: string;
       tenantId?: string;
       messageId?: string;
+      reason?: string;
     };
-    const env = this.envFallback();
-    const rawAccount = body.accountId || body.tenantId || this.accountStore.getActiveAccountId(env);
-    const tenantId = this.accountStore.resolveAccountId(rawAccount, env);
+    const tenantId = this.resolveBodyTenant(session, body.accountId || body.tenantId);
     const messageId = body.messageId;
 
+    this.setAuditTarget(res, {
+      action: "triage.approve",
+      tenantId,
+      accountId: tenantId,
+      reason: body.reason,
+      details: { messageId },
+    });
     if (!messageId) {
       this.sendJson(res, 400, { ok: false, error: "Must provide messageId to approve." });
       return;
     }
+    if (this.config.GMAIL_OAUTH_SCOPE_PROFILE === "readonly") {
+      this.sendJson(res, 400, {
+        ok: false,
+        error:
+          "GMAIL_OAUTH_SCOPE_PROFILE=readonly disables action approval. Set the profile to modify and reconnect the account.",
+      });
+      return;
+    }
+    this.enforceAccountRateLimit(tenantId, "approve");
+    this.enforceBudgetOrThrow(session.userId);
 
-    const record = this.store.getRecord(tenantId, messageId);
+    const record = await this.store.getRecord(tenantId, messageId);
     if (!record) {
       this.sendJson(res, 404, {
         ok: false,
@@ -1153,22 +1872,56 @@ export class StudioServer {
       return;
     }
 
-    const { client: gmailClient } = this.createGmailClientForAccount(tenantId);
+    const { client: gmailClient } = this.createGmailClientForAccount(tenantId, session.userId);
 
     const labelManager = new LabelManager(gmailClient);
     await labelManager.loadLabels().catch(() => {});
 
+    // Apply the action that was proposed and recorded during the dry run.
+    // `retainedInInbox` only describes the policy decision (and is false for
+    // archive candidates even when archiving was not opted in); the concrete
+    // label removals are persisted in `record.labelsRemoved`.
     const labelsToApply = record.labelsApplied || [];
-    const addLabelIds = labelsToApply.length
-      ? await labelManager.resolveLabelIds(labelsToApply, true).catch(() => [])
-      : [];
+    const labelsToRemove = record.labelsRemoved ?? [];
 
-    const labelsToRemove: string[] = [];
-    const removeLabelIds: string[] = [];
-    if (!record.retainedInInbox) {
-      labelsToRemove.push("INBOX");
-      removeLabelIds.push("INBOX");
+    const resolveIds = async (
+      names: string[],
+      autoCreate: boolean,
+    ): Promise<{ ids: string[]; failed?: ToolOutcome }> => {
+      const ids: string[] = [];
+      for (const name of names) {
+        const upper = name.toUpperCase();
+        let id = labelManager.getLabelId(name);
+        if (!id && SYSTEM_LABEL_NAMES.has(upper)) id = upper;
+        if (!id && autoCreate) {
+          const outcome = await this.runApprovedLabelCreation(
+            gmailClient,
+            tenantId,
+            messageId,
+            name,
+          );
+          if (!outcome.ok) return { ids, failed: outcome };
+          await labelManager.loadLabels(undefined, true).catch(() => {});
+          const result = outcome.result as { id?: string } | null;
+          id = labelManager.getLabelId(name) ?? result?.id;
+        }
+        if (id) ids.push(id);
+      }
+      return { ids };
+    };
+
+    const addResolved = await resolveIds(labelsToApply, true);
+    if (addResolved.failed) {
+      this.sendToolOutcomeError(res, addResolved.failed);
+      return;
     }
+    const removeResolved = await resolveIds(labelsToRemove, false);
+    if (removeResolved.failed) {
+      this.sendToolOutcomeError(res, removeResolved.failed);
+      return;
+    }
+    const addLabelIds = addResolved.ids;
+    const removeLabelIds = removeResolved.ids;
 
     try {
       if (addLabelIds.length > 0 || removeLabelIds.length > 0) {
@@ -1177,22 +1930,12 @@ export class StudioServer {
           removeLabelIds,
         });
         if (!outcome.ok) {
-          const code = outcome.error?.code;
-          const status = code === "approval_rejected" ? 409 : code === "timeout" ? 504 : 500;
-          this.sendJson(res, status, {
-            ok: false,
-            error: outcome.error?.message ?? "Approved action failed.",
-            code,
-          });
+          this.sendToolOutcomeError(res, outcome);
           return;
         }
       }
 
-      if (this.store.applyRecordAction) {
-        this.store.applyRecordAction(tenantId, messageId, labelsToRemove);
-      } else {
-        this.store.updateRecordStatus(tenantId, messageId, "applied");
-      }
+      await this.store.applyRecordAction(tenantId, messageId, labelsToRemove);
 
       this.sendJson(res, 200, {
         ok: true,
@@ -1203,7 +1946,7 @@ export class StudioServer {
     } catch (err) {
       this.sendJson(res, 500, {
         ok: false,
-        error: err instanceof Error ? err.message : String(err),
+        error: redactText(err instanceof Error ? err.message : String(err)),
       });
     }
   }
@@ -1229,7 +1972,8 @@ export class StudioServer {
     const executor = new ToolExecutor(registry, {
       defaultTimeoutMs: this.config.TOOL_TIMEOUT_MS,
       mutationBudget: 1,
-      approvalHandler: () => this.store.getRecord(tenantId, messageId)?.status === "dry_run",
+      approvalHandler: async () =>
+        (await this.store.getRecord(tenantId, messageId))?.status === "dry_run",
     });
 
     const call: ToolCall = {
@@ -1238,6 +1982,46 @@ export class StudioServer {
       function: {
         name: "apply_label",
         arguments: JSON.stringify({ messageId, ...labels }),
+      },
+    };
+
+    return executor.run(call, { runId: `studio-approve-${messageId}` });
+  }
+
+  private sendToolOutcomeError(res: ServerResponse, outcome: ToolOutcome): void {
+    const code = outcome.error?.code;
+    const status = code === "approval_rejected" ? 409 : code === "timeout" ? 504 : 500;
+    this.sendJson(res, status, {
+      ok: false,
+      error: redactText(outcome.error?.message ?? "Approved action failed."),
+      code,
+    });
+  }
+
+  /**
+   * Creates a missing label as part of an approved action, through the same
+   * ToolExecutor gate as `apply_label` (budget, timeout, pending-record re-check).
+   */
+  private async runApprovedLabelCreation(
+    gmailClient: GmailClient,
+    tenantId: string,
+    messageId: string,
+    name: string,
+  ): Promise<ToolOutcome> {
+    const registry = new ToolRegistry().register(createCreateLabelTool(gmailClient));
+    const executor = new ToolExecutor(registry, {
+      defaultTimeoutMs: this.config.TOOL_TIMEOUT_MS,
+      mutationBudget: 1,
+      approvalHandler: async () =>
+        (await this.store.getRecord(tenantId, messageId))?.status === "dry_run",
+    });
+
+    const call: ToolCall = {
+      id: `studio-create-label-${randomUUID()}`,
+      type: "function",
+      function: {
+        name: "create_label",
+        arguments: JSON.stringify({ name }),
       },
     };
 
@@ -1254,8 +2038,13 @@ export class StudioServer {
    * The stream starts at "now"; history is served by
    * `GET /api/triage/runs/:runId/events`.
    */
-  private handleEventsStream(req: IncomingMessage, res: ServerResponse, parsedUrl: URL): void {
-    const tenant = parsedUrl.searchParams.get("tenant") || "personal";
+  private async handleEventsStream(
+    req: IncomingMessage,
+    res: ServerResponse,
+    parsedUrl: URL,
+    session: StudioPrincipal,
+  ): Promise<void> {
+    const tenant = this.resolveQueryTenant(session, parsedUrl.searchParams.get("tenant"));
     const runId = parsedUrl.searchParams.get("runId") || undefined;
 
     res.writeHead(200, {
@@ -1270,7 +2059,7 @@ export class StudioServer {
       res,
       tenant,
       runId,
-      lastRowid: this.store.maxEventRowid(tenant),
+      lastRowid: await this.store.maxEventRowid(tenant),
       lastWriteAt: Date.now(),
     };
     this.sseClients.add(client);
@@ -1283,36 +2072,48 @@ export class StudioServer {
     });
 
     if (!this.sseTimer) {
-      this.sseTimer = setInterval(() => this.pollSseClients(), this.ssePollMs);
+      this.sseTimer = setInterval(() => {
+        void this.pollSseClients();
+      }, this.ssePollMs);
     }
   }
 
-  private pollSseClients(): void {
-    for (const client of this.sseClients) {
-      try {
-        if (client.res.destroyed || client.res.writableEnded) {
-          this.sseClients.delete(client);
-          continue;
-        }
-
-        const { events, nextRowid } = this.store.tailEvents(client.tenant, client.lastRowid, {
-          runId: client.runId,
-        });
-        if (events.length > 0) {
-          client.lastRowid = nextRowid;
-          client.lastWriteAt = Date.now();
-          for (const event of events) {
-            client.res.write(`event: agent-event\ndata: ${JSON.stringify(event)}\n\n`);
+  private async pollSseClients(): Promise<void> {
+    if (this.ssePolling) return;
+    this.ssePolling = true;
+    try {
+      for (const client of Array.from(this.sseClients)) {
+        try {
+          if (client.res.destroyed || client.res.writableEnded) {
+            this.sseClients.delete(client);
+            continue;
           }
-        } else if (Date.now() - client.lastWriteAt > 15_000) {
-          // Keep-alive comment so proxies don't close idle streams
-          client.res.write(": ping\n\n");
-          client.lastWriteAt = Date.now();
+
+          const { events, nextRowid } = await this.store.tailEvents(
+            client.tenant,
+            client.lastRowid,
+            {
+              runId: client.runId,
+            },
+          );
+          if (events.length > 0) {
+            client.lastRowid = nextRowid;
+            client.lastWriteAt = Date.now();
+            for (const event of events) {
+              client.res.write(`event: agent-event\ndata: ${JSON.stringify(event)}\n\n`);
+            }
+          } else if (Date.now() - client.lastWriteAt > 15_000) {
+            // Keep-alive comment so proxies don't close idle streams
+            client.res.write(": ping\n\n");
+            client.lastWriteAt = Date.now();
+          }
+        } catch {
+          // Diagnostics-only: a tail failure drops this poll cycle, never the run.
+          this.sseClients.delete(client);
         }
-      } catch {
-        // Diagnostics-only: a tail failure drops this poll cycle, never the run.
-        this.sseClients.delete(client);
       }
+    } finally {
+      this.ssePolling = false;
     }
   }
 
@@ -1371,7 +2172,101 @@ export class StudioServer {
     };
   }
 
-  private createGmailClientForAccount(accountId: string): {
+  /**
+   * Full disconnect: revoke the OAuth grant (best-effort), delete the stored
+   * credentials, purge the tenant database (records, runs, checkpoints,
+   * persisted events), drop cached profile/SSE state, and write an audit record.
+   */
+  private async handleDisconnectAccount(
+    session: StudioPrincipal,
+    accountId: string,
+    res: ServerResponse,
+  ): Promise<void> {
+    if (this.activeRuns.has(accountId)) {
+      this.sendJson(res, 409, {
+        ok: false,
+        error: `Cannot disconnect account "${accountId}" while a cleanup run is in progress.`,
+      });
+      return;
+    }
+    if (this.schedulerStatus.running && this.schedulerStatus.tenantId === accountId) {
+      this.sendJson(res, 409, {
+        ok: false,
+        error: `Stop the scheduler for account "${accountId}" before disconnecting it.`,
+      });
+      return;
+    }
+
+    const result = await disconnectLocalGmailAccount({
+      accountId,
+      dataDir: this.dataDir,
+      accountStore: this.accountStore,
+      store: this.store,
+      env: this.envFallback(),
+      fetchImpl: this.fetchImpl,
+      timeoutMs: this.config.TOOL_TIMEOUT_MS,
+    });
+
+    if (result.purgeError) {
+      this.audit(res, "gmail_account.disconnect", {
+        actor: session.userId,
+        tenantId: accountId,
+        accountId,
+        revoked: result.revoked,
+        removed: result.removed,
+        purgeError: result.purgeError,
+        result: "error",
+      });
+      this.sendJson(res, 500, {
+        ok: false,
+        removed: result.removed,
+        revoked: result.revoked,
+        error: `Failed to purge tenant data for "${accountId}": ${result.purgeError}`,
+      });
+      return;
+    }
+
+    this.profileProbeAttempted.delete(accountId);
+    for (const client of Array.from(this.sseClients)) {
+      if (client.tenant === accountId) {
+        try {
+          client.res.end();
+        } catch {
+          // Client already disconnected.
+        }
+        this.sseClients.delete(client);
+      }
+    }
+
+    const auditEntry = this.audit(res, "gmail_account.disconnect", {
+      actor: session.userId,
+      tenantId: accountId,
+      accountId,
+      revoked: result.revoked,
+      ...(result.revokeError ? { revokeError: result.revokeError } : {}),
+      removed: result.removed,
+      purged: true,
+      envFallbackRemains: result.envFallbackRemains,
+      result: "ok",
+    });
+
+    const activeAccountId = this.resolveBodyTenant(session, null);
+    this.sendJson(res, 200, {
+      ok: result.removed || result.revoked,
+      removed: result.removed,
+      revoked: result.revoked,
+      ...(result.revokeError ? { revokeError: result.revokeError } : {}),
+      purged: true,
+      envFallbackRemains: result.envFallbackRemains,
+      activeAccountId,
+      auditTs: auditEntry.ts,
+    });
+  }
+
+  private createGmailClientForAccount(
+    accountId: string,
+    userId?: string,
+  ): {
     client: GmailClient;
     creds: ResolvedGmailCredentials;
   } {
@@ -1383,15 +2278,28 @@ export class StudioServer {
       refreshToken: creds.refreshToken,
       timeoutMs: this.config.TOOL_TIMEOUT_MS,
       fetchImpl: this.fetchImpl,
+      onTokenRefresh: (tokens) => {
+        this.accountStore.updateTokens(creds.accountId, tokens);
+      },
+      ...(userId
+        ? {
+            onRequest: () => {
+              this.guardGmailQuota(userId);
+            },
+          }
+        : {}),
     });
     return { client, creds };
   }
 
-  private createAgentForAccount(accountId: string): {
+  private createAgentForAccount(
+    accountId: string,
+    userId?: string,
+  ): {
     agent: GmailAssistantAgent;
     creds: ResolvedGmailCredentials;
   } {
-    const { client, creds } = this.createGmailClientForAccount(accountId);
+    const { client, creds } = this.createGmailClientForAccount(accountId, userId);
     const agent = createGmailAssistantAgent({
       config: this.config,
       gmailClient: client,
@@ -1417,6 +2325,9 @@ export class StudioServer {
         refreshToken: creds.refreshToken,
         timeoutMs: 2500,
         fetchImpl: this.fetchImpl,
+        onTokenRefresh: (tokens) => {
+          this.accountStore.updateTokens(accountId, tokens);
+        },
       });
       const profile = await probeClient.getProfile();
       if (profile.emailAddress) {
@@ -1429,19 +2340,27 @@ export class StudioServer {
     return undefined;
   }
 
-  private async buildAccountList(): Promise<StudioAccountSummary[]> {
+  private async buildAccountList(session: StudioPrincipal): Promise<StudioAccountSummary[]> {
     const env = this.envFallback();
-    const initial = this.accountStore.listAccounts(env);
+    const initial = this.accountStore
+      .listAccounts(env)
+      .filter((acc) => this.canAccessTenant(session, acc.id));
     for (const acc of initial) {
       if (acc.configured && !acc.emailAddress) {
         await this.ensureAccountProfile(acc.id);
       }
     }
-    return this.accountStore.listAccounts(env).map((acc) => ({
-      ...acc,
-      dbPath: this.tenantDbPath(acc.id),
-      recordCount: this.store.getStats(acc.id).totalRecorded,
-    }));
+    const accounts = this.accountStore
+      .listAccounts(env)
+      .filter((acc) => this.canAccessTenant(session, acc.id));
+    const summaries = await Promise.all(
+      accounts.map(async (acc) => ({
+        ...acc,
+        dbPath: this.tenantDbPath(acc.id),
+        recordCount: (await this.store.getStats(acc.id)).totalRecorded,
+      })),
+    );
+    return summaries;
   }
 
   private async handleGoogleOAuthCallback(
@@ -1457,6 +2376,12 @@ export class StudioServer {
     const state = parsedUrl.searchParams.get("state") || "";
 
     if (error) {
+      this.audit(res, "gmail_account.connect", {
+        actor: "anonymous",
+        reason: "oauth_error",
+        result: "cancelled",
+        error: redactText(error),
+      });
       res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
       res.end(`<!doctype html><html><body style="font-family:sans-serif;background:#020617;color:#f8fafc;padding:2rem">
         <h2>Authorization Cancelled or Failed</h2><p>${escHtml(error)}</p></body></html>`);
@@ -1466,14 +2391,31 @@ export class StudioServer {
     const pending = this.pendingOAuthStates.get(state);
     this.pendingOAuthStates.delete(state);
     if (!pending) {
+      this.audit(res, "gmail_account.connect", {
+        actor: "anonymous",
+        reason: "invalid_state",
+        result: "denied",
+      });
       res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
       res.end(`<!doctype html><html><body style="font-family:sans-serif;background:#020617;color:#f8fafc;padding:2rem">
         <h2>Invalid or Expired OAuth State</h2>
         <p>Please close this window and click <strong>Add Gmail Account</strong> in Agent Forge Studio again.</p></body></html>`);
       return;
     }
+    this.setAuditTarget(res, {
+      action: "gmail_account.connect",
+      tenantId: pending.accountId,
+      accountId: pending.accountId,
+      reason: "oauth_connect",
+      details: { label: pending.label },
+    });
 
     if (!code) {
+      this.audit(res, "gmail_account.connect", {
+        actor: pending.userId ?? "anonymous",
+        result: "error",
+        error: "Missing authorization code.",
+      });
       res.writeHead(400, { "Content-Type": "text/plain" });
       res.end("Missing authorization code.");
       return;
@@ -1481,29 +2423,55 @@ export class StudioServer {
 
     const env = this.envFallback();
     if (!env.GMAIL_CLIENT_ID || !env.GMAIL_CLIENT_SECRET) {
+      this.audit(res, "gmail_account.connect", {
+        actor: pending.userId ?? "anonymous",
+        result: "error",
+        error: "GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET not configured.",
+      });
       res.writeHead(500, { "Content-Type": "text/plain" });
       res.end("GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET not configured.");
       return;
     }
 
     const fetchFn = this.fetchImpl ?? fetch;
+    let tokenBody: string;
+    try {
+      tokenBody = buildTokenExchangeBody({
+        code,
+        redirectUri: pending.redirectUri,
+        clientId: env.GMAIL_CLIENT_ID,
+        clientSecret: env.GMAIL_CLIENT_SECRET,
+        clientMode: "confidential",
+        codeVerifier: pending.codeVerifier,
+      });
+    } catch (err) {
+      const message = redactText(err instanceof Error ? err.message : String(err));
+      this.audit(res, "gmail_account.connect", {
+        actor: pending.userId ?? "anonymous",
+        result: "error",
+        error: message,
+      });
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end(message);
+      return;
+    }
     const tokenRes = await fetchFn("https://oauth2.googleapis.com/token", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        code,
-        client_id: env.GMAIL_CLIENT_ID,
-        client_secret: env.GMAIL_CLIENT_SECRET,
-        redirect_uri: pending.redirectUri,
-        grant_type: "authorization_code",
-      }).toString(),
+      body: tokenBody,
     });
 
     if (!tokenRes.ok) {
       const errText = await tokenRes.text().catch(() => tokenRes.statusText);
+      const safeError = redactText(errText);
+      this.audit(res, "gmail_account.connect", {
+        actor: pending.userId ?? "anonymous",
+        result: "error",
+        error: safeError,
+      });
       res.writeHead(500, { "Content-Type": "text/html; charset=utf-8" });
       res.end(`<!doctype html><html><body style="font-family:sans-serif;background:#020617;color:#f8fafc;padding:2rem">
-        <h2>Token Exchange Failed</h2><pre>${escHtml(errText)}</pre></body></html>`);
+        <h2>Token Exchange Failed</h2><pre>${escHtml(safeError)}</pre></body></html>`);
       return;
     }
 
@@ -1535,15 +2503,24 @@ export class StudioServer {
       },
       true,
     );
-    // Ensure SQLite DB is initialized for this account
-    this.store.getStats(saved.id);
+    // Ensure tenant storage is initialized for this account
+    await this.store.getStats(saved.id);
+
+    this.audit(res, "gmail_account.connect", {
+      actor: pending.userId ?? "anonymous",
+      tenantId: saved.id,
+      accountId: saved.id,
+      reason: "oauth_connect",
+      result: "ok",
+      connectedAccountId: saved.id,
+    });
 
     const payloadJson = JSON.stringify({
       type: "gmail-account-connected",
       accountId: saved.id,
       label: saved.label,
       emailAddress: saved.emailAddress,
-    });
+    }).replace(/</g, "\\u003c");
 
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     res.end(`<!doctype html><html><body style="font-family:system-ui,sans-serif;background:#020617;color:#f8fafc;padding:2rem;text-align:center">

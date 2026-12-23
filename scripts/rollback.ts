@@ -123,11 +123,11 @@ async function main(): Promise<void> {
   const store = new SqliteTriageStore({
     baseDir: dataDir,
   });
-  store.init();
+  await store.init();
 
   if (opts.list || (!opts.runId && !opts.messageId)) {
     console.log(`\n=== Recent Triage Runs for Account "${accountDisplay}" ===\n`);
-    const runs = store.listRuns ? store.listRuns(tenantId, 10) : [];
+    const runs = await store.listRuns(tenantId, 10);
     if (runs.length === 0) {
       console.log("  (No runs recorded yet in SQLite)");
     } else {
@@ -144,9 +144,7 @@ async function main(): Promise<void> {
       }
     }
 
-    const appliedRecords = store.listRecords
-      ? store.listRecords(tenantId, { status: "applied", limit: 10 })
-      : [];
+    const appliedRecords = await store.listRecords(tenantId, { status: "applied", limit: 10 });
     console.log(`=== Recent Applied Messages (Rollable) ===\n`);
     if (appliedRecords.length === 0) {
       console.log("  (No applied messages currently recorded)");
@@ -164,16 +162,19 @@ async function main(): Promise<void> {
 
     if (!opts.runId && !opts.messageId) {
       console.log("Tip: Specify --run=<runId> or --message=<id> to execute a rollback.\n");
-      store.close();
+      await store.close();
       return;
     }
   }
 
   const agent = createGmailAssistantAgent({ config, gmailClient: client });
 
+  // Explicit local operator CLI: running this command is the rollback approval.
+  const rollbackOpts = { approvalHandler: async () => true };
+
   if (opts.runId) {
     console.log(`\nRolling back entire run: ${opts.runId} on ${accountDisplay}...`);
-    const result = await agent.rollbackRun(tenantId, opts.runId, store);
+    const result = await agent.rollbackRun(tenantId, opts.runId, store, rollbackOpts);
     console.log(
       `\nRollback Run Summary:\n` +
         `  Total Attempted:  ${result.totalAttempted}\n` +
@@ -191,7 +192,7 @@ async function main(): Promise<void> {
     }
   } else if (opts.messageId) {
     console.log(`\nRolling back message: ${opts.messageId} on ${accountDisplay}...`);
-    const result = await agent.rollbackEmail(tenantId, opts.messageId, store);
+    const result = await agent.rollbackEmail(tenantId, opts.messageId, store, rollbackOpts);
     if (result.success) {
       console.log(
         `\n✔ Message ${opts.messageId} rolled back successfully!\n` +
@@ -203,7 +204,7 @@ async function main(): Promise<void> {
     }
   }
 
-  store.close();
+  await store.close();
 }
 
 main().catch((err) => {

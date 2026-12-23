@@ -7,7 +7,7 @@ Two different data sources, two different jobs:
    `latency_report`, `list_usage`, `list_traces`, `get_trace`,
    `get_trace_by_hash`, `recall_diagnostics`, `rerank_check`).
 
-   For the current reference gateway (Echo Gate), these are Echo Gate's own
+   For the current reference gateway (a compatible gateway), these are a compatible gateway's own
    aggregate views.
 2. **Run records** — what *this* harness records about its own runs, written as
    JSONL by `RunTracer` (`src/core/tracing/run-tracer.ts`).

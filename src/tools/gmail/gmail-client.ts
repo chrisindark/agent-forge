@@ -5,6 +5,8 @@
  * Handles Bearer token injection and optional OAuth2 refresh-token exchange.
  */
 
+import { redactText } from "../../core/redact.js";
+
 export interface GmailClientOptions {
   /** Static Bearer access token, if already known. */
   accessToken?: string;
@@ -18,18 +20,24 @@ export interface GmailClientOptions {
   fetchImpl?: typeof fetch;
   /** Per-request timeout in milliseconds (default 15,000). */
   timeoutMs?: number;
+  /** OAuth token revocation endpoint (default: Google's). */
+  revokeUrl?: string;
+  /** Called after a successful access-token refresh so rotated tokens can be persisted. */
+  onTokenRefresh?: (tokens: { accessToken: string; refreshToken?: string }) => void | Promise<void>;
+  /** Called before each Gmail API request (quota/usage accounting hooks). */
+  onRequest?: (info: { method: string; path: string }) => void | Promise<void>;
 }
 
 export class GmailError extends Error {
   public readonly status: number;
   public readonly fatal: boolean;
 
-  constructor(status: number, message: string) {
-    super(`Gmail API Error (${status}): ${message}`);
+  constructor(status: number, message: string, fatal = false) {
+    super(`Gmail API Error (${status}): ${redactText(message)}`);
     this.name = "GmailError";
     this.status = status;
     // 401 (bad credentials) and 403 (insufficient scopes) are fatal configuration errors
-    this.fatal = status === 401 || status === 403;
+    this.fatal = fatal || status === 401 || status === 403;
   }
 }
 
@@ -226,9 +234,12 @@ export class GmailClient {
   private accessToken?: string;
   private readonly clientId?: string;
   private readonly clientSecret?: string;
-  private readonly refreshToken?: string;
+  private refreshToken?: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly revokeUrl: string;
+  private readonly onTokenRefresh?: GmailClientOptions["onTokenRefresh"];
+  private readonly onRequest?: GmailClientOptions["onRequest"];
   private readonly baseUrl = "https://gmail.googleapis.com/gmail/v1/users/me";
   private readonly tokenUrl = "https://oauth2.googleapis.com/token";
 
@@ -239,6 +250,9 @@ export class GmailClient {
     this.refreshToken = opts.refreshToken;
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.timeoutMs = opts.timeoutMs ?? 15_000;
+    this.revokeUrl = opts.revokeUrl ?? "https://oauth2.googleapis.com/revoke";
+    this.onTokenRefresh = opts.onTokenRefresh;
+    this.onRequest = opts.onRequest;
   }
 
   /**
@@ -265,10 +279,14 @@ export class GmailClient {
    * Exchanges an OAuth2 refresh token for a fresh access token.
    */
   private async refreshAccessToken(signal?: AbortSignal): Promise<string> {
+    if (signal?.aborted) {
+      throw new GmailError(0, "Gmail token refresh aborted");
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     const onAbort = () => controller.abort();
     signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) controller.abort();
 
     try {
       const body = new URLSearchParams({
@@ -287,18 +305,67 @@ export class GmailClient {
 
       if (!res.ok) {
         const text = await res.text().catch(() => "");
+        const invalidGrant = text.includes("invalid_grant");
         throw new GmailError(
           res.status,
-          `Failed to refresh OAuth token: ${text || res.statusText}`,
+          invalidGrant
+            ? "Gmail OAuth refresh token is invalid or revoked (invalid_grant). Reconnect the account."
+            : `Failed to refresh OAuth token: ${text || res.statusText}`,
+          invalidGrant,
         );
       }
 
-      const json = (await res.json()) as { access_token?: string };
+      const json = (await res.json()) as { access_token?: string; refresh_token?: string };
       if (!json.access_token) {
         throw new GmailError(500, "Token response did not include access_token");
       }
+      if (json.refresh_token) {
+        this.refreshToken = json.refresh_token;
+      }
+      await this.onTokenRefresh?.({
+        accessToken: json.access_token,
+        refreshToken: json.refresh_token,
+      });
 
       return json.access_token;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  /**
+   * Revokes an OAuth token (refresh token preferred so the grant is invalidated).
+   * Google returns 200 for a revoked token; errors are surfaced as GmailError.
+   */
+  async revokeToken(token: string, signal?: AbortSignal): Promise<void> {
+    if (!token) return;
+    if (signal?.aborted) throw new GmailError(0, "Gmail token revocation aborted");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) controller.abort();
+
+    try {
+      const res = await this.fetchImpl(this.revokeUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token }).toString(),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new GmailError(res.status, text || res.statusText);
+      }
+    } catch (err) {
+      if ((err as Error).name === "AbortError") {
+        throw new GmailError(
+          0,
+          signal?.aborted ? "Gmail token revocation aborted" : "Gmail token revocation timed out",
+        );
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
@@ -456,13 +523,19 @@ export class GmailClient {
     const signal: AbortSignal | undefined =
       initOrSignal instanceof AbortSignal ? initOrSignal : maybeSignal;
 
+    if (signal?.aborted) {
+      throw new GmailError(0, `Gmail request aborted: ${path}`);
+    }
     const token = await this.getEffectiveToken(signal);
+    await this.onRequest?.({ method: init.method ?? "GET", path });
+
     const url = `${this.baseUrl}${path}`;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     const onAbort = () => controller.abort();
     signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) controller.abort();
 
     let res: Response;
     try {
@@ -479,7 +552,12 @@ export class GmailClient {
       });
     } catch (err) {
       if ((err as Error).name === "AbortError") {
-        throw new GmailError(0, `Gmail request timed out after ${this.timeoutMs}ms: ${path}`);
+        throw new GmailError(
+          0,
+          signal?.aborted
+            ? `Gmail request aborted: ${path}`
+            : `Gmail request timed out after ${this.timeoutMs}ms: ${path}`,
+        );
       }
       throw err;
     } finally {

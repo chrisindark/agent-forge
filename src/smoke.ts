@@ -1,76 +1,51 @@
 /**
- * M0 smoke test:
- *   1. `gateway_health` through the real registry + executor
- *   2. a single-turn chat completion against the configured gateway
+ * Smoke test: single-turn chat completion against the configured OpenAI-compatible LLM endpoint.
  *
  *   npm run smoke
  *
- * Fails fast with a readable message when the gateway is not running.
+ * Fails fast with a readable message when the endpoint is not reachable.
  */
 import "dotenv/config";
 import { loadConfig } from "./core/config.js";
-import { GatewayClient } from "./core/gateway/gateway-client.js";
-import { ToolExecutor } from "./core/tools/executor.js";
-import { ToolRegistry } from "./core/tools/registry.js";
-import { createGatewayHealthTool } from "./tools/gateway/health.js";
 import { GatewayError } from "./core/errors.js";
 
 async function main(): Promise<void> {
   const config = loadConfig();
-  const client = new GatewayClient({
-    baseUrl: config.GATEWAY_URL,
-    apiKey: config.GATEWAY_API_KEY,
-    timeoutMs: 60_000,
-  });
 
-  console.log(`→ gateway: ${config.GATEWAY_URL}`);
+  console.log(`→ llm:     ${config.LLM_BASE_URL}${config.LLM_CHAT_COMPLETIONS_PATH}`);
   console.log(`→ model:   ${config.AGENT_PROVIDER}/${config.AGENT_MODEL}`);
+  console.log(`→ auth:    ${config.LLM_AUTH_TYPE}`);
 
-  // 1. Health tool round trip through registry + executor.
-  const registry = new ToolRegistry().register(createGatewayHealthTool(client));
-  const executor = new ToolExecutor(registry, config.TOOL_TIMEOUT_MS);
-  const outcome = await executor.run(
-    {
-      id: "smoke-health-1",
-      type: "function",
-      function: { name: "gateway_health", arguments: "{}" },
-    },
-    { runId: "smoke-m0" },
-  );
-
-  if (!outcome.ok) {
-    throw new Error(`gateway_health failed: ${JSON.stringify(outcome.error)}`);
-  }
-  const health = outcome.result as { healthy: boolean; degraded: string[] };
-  console.log(
-    health.healthy
-      ? "✓ gateway_health: all subsystems ok"
-      : `✗ gateway_health: degraded → ${health.degraded.join(", ")}`,
-  );
-
-  // 2. Single-turn chat completion (no tools).
   const startedAt = Date.now();
+  const llmHeaders: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-Request-ID": "smoke-single-turn",
+  };
+  if (config.LLM_AUTH_TYPE === "x-api-key") llmHeaders["X-API-Key"] = config.LLM_API_KEY;
+  if (config.LLM_AUTH_TYPE === "bearer")
+    llmHeaders["Authorization"] = `Bearer ${config.LLM_API_KEY}`;
+
+  const llmBody: Record<string, unknown> = {
+    model: config.AGENT_MODEL,
+    messages: [{ role: "user", content: "Reply with exactly: pong" }],
+    temperature: config.TEMPERATURE,
+    max_tokens: config.MAX_TOKENS,
+  };
+  if (config.AGENT_PROVIDER && config.LLM_SEND_SERVICE_NAME === "true") {
+    llmBody.service_name = config.AGENT_PROVIDER;
+  }
+
   let res: Response;
   try {
-    res = await fetch(`${config.GATEWAY_URL}/api/v1/chat/completions`, {
+    res = await fetch(`${config.LLM_BASE_URL}${config.LLM_CHAT_COMPLETIONS_PATH}`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-API-Key": config.GATEWAY_API_KEY,
-        "X-Request-ID": "smoke-m0-single-turn",
-      },
-      body: JSON.stringify({
-        service_name: config.AGENT_PROVIDER,
-        model: config.AGENT_MODEL,
-        messages: [{ role: "user", content: "Reply with exactly: pong" }],
-        temperature: config.TEMPERATURE,
-        max_tokens: config.MAX_TOKENS,
-      }),
+      headers: llmHeaders,
+      body: JSON.stringify(llmBody),
       signal: AbortSignal.timeout(90_000),
     });
   } catch (err) {
     throw new GatewayError({
-      message: `Gateway unreachable: ${(err as Error).message}`,
+      message: `LLM endpoint unreachable: ${(err as Error).message}`,
       status: 0,
       kind: "network",
       cause: err,
@@ -95,7 +70,7 @@ async function main(): Promise<void> {
     `✓ single-turn in ${Date.now() - startedAt}ms (effective model: ${body.model ?? "?"})`,
   );
   console.log(`  ${content}`);
-  console.log("\nM0 smoke test passed.");
+  console.log("\nSmoke test passed.");
 }
 
 main().catch((err: unknown) => {
@@ -104,7 +79,7 @@ main().catch((err: unknown) => {
     console.error(`  ${err.message}`);
     if (err.status === 0) {
       console.error(
-        `  → Is the configured gateway running at ${process.env.GATEWAY_URL ?? "http://localhost:8000"}?`,
+        `  → Is the configured LLM endpoint reachable at ${process.env.LLM_BASE_URL ?? process.env.GATEWAY_URL ?? "http://127.0.0.1:11434"}?`,
       );
     }
     if (err.detail) console.error(`  detail: ${String(err.detail).slice(0, 500)}`);

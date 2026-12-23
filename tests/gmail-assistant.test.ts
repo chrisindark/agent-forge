@@ -57,7 +57,7 @@ describe("GmailAssistantAgent", () => {
       }
 
       // Handle LLM chat completions
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         chatCalls++;
         if (chatCalls === 1) {
           // Turn 1: Model requests gmail_search_threads
@@ -163,7 +163,7 @@ describe("GmailAssistantAgent", () => {
         );
       }
 
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         chatCalls++;
         if (chatCalls === 1) {
           return new Response(
@@ -481,7 +481,7 @@ describe("GmailAssistantAgent.classify", () => {
   it("classifies threads into structured classifications via mock LLM", async () => {
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         return new Response(
           JSON.stringify({
             model: "qwen3:8b",
@@ -726,7 +726,7 @@ describe("Phase 5 Classification Workflow & Batch Processing (agent.processBatch
       }
 
       // Chat completions for agent.classify
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         return new Response(
           JSON.stringify({
             model: "qwen3:8b",
@@ -875,7 +875,7 @@ describe("Phase 5 Classification Workflow & Batch Processing (agent.processBatch
       }
 
       // LLM classification
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         return new Response(
           JSON.stringify({
             model: "qwen3:8b",
@@ -1257,7 +1257,7 @@ describe("Phase 6 Labeling & Inbox Policy (Invariants & LabelManager)", () => {
       }
 
       // LLM classification
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         return new Response(
           JSON.stringify({
             model: "qwen3:8b",
@@ -1373,7 +1373,7 @@ describe("Stepwise Execution & Descending Date Sorting", () => {
         );
       }
 
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         return new Response(
           JSON.stringify({
             model: "qwen3:8b",
@@ -1479,7 +1479,7 @@ describe("Stepwise Execution & Descending Date Sorting", () => {
         );
       }
 
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         return new Response(
           JSON.stringify({
             model: "qwen3:8b",
@@ -1584,7 +1584,7 @@ describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanup
         throw new Error("Should not fetch detail for deduplicated msg-old");
       }
 
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         return new Response(
           JSON.stringify({
             model: "qwen3:8b",
@@ -1695,7 +1695,7 @@ describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanup
         );
       }
 
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         return new Response(
           JSON.stringify({
             model: "qwen3:8b",
@@ -1769,10 +1769,8 @@ describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanup
   });
 
   describe("Phase 8 Rate Limiting & Operational Resilience", () => {
-    it("identifies retryable rate limit and transient gateway errors", () => {
-      expect(isRetryableRateLimitError("Gateway POST /api/v1/chat/completions returned 429")).toBe(
-        true,
-      );
+    it("identifies retryable rate limit and transient LLM errors", () => {
+      expect(isRetryableRateLimitError("LLM POST /v1/chat/completions returned 429")).toBe(true);
       expect(
         isRetryableRateLimitError(
           "Gemini API returned error: 503 - This model is currently experiencing high demand",
@@ -1782,14 +1780,12 @@ describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanup
         true,
       );
       expect(
-        isRetryableRateLimitError(
-          "Gateway request timed out after 120000ms: /api/v1/chat/completions",
-        ),
+        isRetryableRateLimitError("LLM request timed out after 120000ms: /v1/chat/completions"),
       ).toBe(true);
       expect(isRetryableRateLimitError("Rate limit exceeded. Please wait 4s")).toBe(true);
 
       // Non-retryable / fatal errors
-      expect(isRetryableRateLimitError("Gateway POST returned 401 Unauthorized")).toBe(false);
+      expect(isRetryableRateLimitError("LLM POST returned 401 Unauthorized")).toBe(false);
       expect(isRetryableRateLimitError("Invalid JSON response schema")).toBe(false);
       expect(isRetryableRateLimitError(undefined)).toBe(false);
     });
@@ -1828,7 +1824,7 @@ describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanup
           );
         }
 
-        if (url.includes("/api/v1/chat/completions")) {
+        if (url.includes("/v1/chat/completions")) {
           attempts++;
           if (attempts === 1) {
             // First attempt: simulate 429 rate limit error
@@ -1954,7 +1950,7 @@ describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanup
           );
         }
 
-        if (url.includes("/api/v1/chat/completions")) {
+        if (url.includes("/v1/chat/completions")) {
           return new Response(
             JSON.stringify({
               model: "gemini-3.5-flash-lite",
@@ -2027,6 +2023,109 @@ describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanup
       await store.close();
     });
 
+    it("reports failure and leaves failed records retryable when non-dry-run has no approval gate", async () => {
+      let modifyCalled = false;
+      const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+
+        if (url.includes("/messages?") && (!init || init.method === "GET")) {
+          return new Response(
+            JSON.stringify({ messages: [{ id: "msg-blocked", threadId: "th-blocked" }] }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        if (url.includes("/messages/msg-blocked?") && (!init || init.method === "GET")) {
+          return new Response(
+            JSON.stringify({
+              id: "msg-blocked",
+              threadId: "th-blocked",
+              snippet: "Your daily news roundup",
+              labelIds: ["INBOX", "UNREAD"],
+              payload: {
+                headers: [
+                  { name: "Subject", value: "Daily News" },
+                  { name: "From", value: "news@daily.com" },
+                ],
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        if (url.includes("/modify") && init?.method === "POST") {
+          modifyCalled = true;
+          return new Response("unexpected", { status: 500 });
+        }
+
+        if (url.endsWith("/labels") && (!init || init.method === "GET")) {
+          return new Response(JSON.stringify({ labels: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+
+        if (url.includes("/v1/chat/completions")) {
+          return new Response(
+            JSON.stringify({
+              model: "test-model",
+              choices: [
+                {
+                  message: {
+                    role: "assistant",
+                    content: JSON.stringify([
+                      {
+                        threadId: "msg-blocked",
+                        category: "newsletters",
+                        importance: "low",
+                        urgency: "none",
+                        actionRequired: false,
+                        suggestedAction: "archive_candidate",
+                        confidence: 0.92,
+                        reason: "No action required",
+                      },
+                    ]),
+                  },
+                },
+              ],
+              usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+
+        return new Response("Not Found", { status: 404 });
+      });
+
+      const store = new MemoryTriageStore();
+      await store.init();
+      const agent = createGmailAssistantAgent({
+        config: loadConfig({ GATEWAY_API_KEY: "k" }),
+        gmailAccessToken: "tok",
+        fetchImpl,
+      });
+
+      const report = await agent.cleanupInbox({
+        tenantId: "blocked-test",
+        store,
+        batchSize: 1,
+        maxTotalMessages: 1,
+        dryRun: false,
+        allowArchiving: true,
+      });
+
+      expect(report.ok).toBe(false);
+      expect(report.error).toMatch(/blocked/i);
+      expect(report.records[0]!.error).toMatch(/blocked/i);
+      expect(modifyCalled).toBe(false);
+      expect((await store.getRecord("blocked-test", "msg-blocked"))?.status).toBe("failed");
+      expect(await store.filterUnprocessed("blocked-test", ["msg-blocked"])).toEqual([
+        "msg-blocked",
+      ]);
+
+      await store.close();
+    });
+
     it("rolls back applied email mutations by restoring INBOX and stripping added labels", async () => {
       const modifiedCalls: { id: string; body: unknown }[] = [];
 
@@ -2088,8 +2187,17 @@ describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanup
         fetchImpl,
       });
 
-      // 1. Roll back single email
-      const result = await agent.rollbackEmail("rollback-test", "msg-archive-1", store);
+      // 1. Rollback without an approval handler is denied (fail-closed) and remains retryable
+      const denied = await agent.rollbackEmail("rollback-test", "msg-archive-1", store);
+      expect(denied.success).toBe(false);
+      expect(denied.error).toMatch(/Approval denied|fail-closed/i);
+      expect(modifiedCalls).toHaveLength(0);
+      expect((await store.getRecord("rollback-test", "msg-archive-1"))?.status).toBe("applied");
+
+      // 2. Explicit operator approval rolls back the single email
+      const result = await agent.rollbackEmail("rollback-test", "msg-archive-1", store, {
+        approvalHandler: async () => true,
+      });
       expect(result.success).toBe(true);
       expect(result.labelsRestored).toContain("INBOX");
       expect(result.labelsRemoved).toContain("lbl-newsletters");
@@ -2104,8 +2212,10 @@ describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanup
       const updatedRecord = await store.getRecord("rollback-test", "msg-archive-1");
       expect(updatedRecord?.status).toBe("rolled_back");
 
-      // 2. Reject rollback on already rolled back record
-      const secondAttempt = await agent.rollbackEmail("rollback-test", "msg-archive-1", store);
+      // 3. Reject rollback on already rolled back record
+      const secondAttempt = await agent.rollbackEmail("rollback-test", "msg-archive-1", store, {
+        approvalHandler: async () => true,
+      });
       expect(secondAttempt.success).toBe(false);
       expect(secondAttempt.error).toContain("Only 'applied' messages can be rolled back");
 
@@ -2189,7 +2299,15 @@ describe("Phase 7 Historical Inbox Cleanup & SQLite Deduplication (agent.cleanup
       const config = loadConfig({ GATEWAY_API_KEY: "k" });
       const agent = createGmailAssistantAgent({ config, gmailAccessToken: "tok", fetchImpl });
 
-      const batchResult = await agent.rollbackRun("run-rb-test", "run-batch-88", store);
+      // Without approval nothing is mutated and the run stays rollback-eligible.
+      const deniedBatch = await agent.rollbackRun("run-rb-test", "run-batch-88", store);
+      expect(deniedBatch.totalFailed).toBe(2);
+      expect(modifiedCalls).toHaveLength(0);
+      expect((await store.getRun("run-rb-test", "run-batch-88"))?.status).toBe("completed");
+
+      const batchResult = await agent.rollbackRun("run-rb-test", "run-batch-88", store, {
+        approvalHandler: async () => true,
+      });
       expect(batchResult.totalAttempted).toBe(2);
       expect(batchResult.totalRolledBack).toBe(2);
       expect(batchResult.totalFailed).toBe(0);
@@ -2208,7 +2326,7 @@ describe("AgentEvent stream — classify bridging (EventPublisher)", () => {
   it("bridges core RunEvents into the AgentEvent envelope and honors runId/parentRunId", async () => {
     const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         return new Response(
           JSON.stringify({
             model: "qwen3:8b",
@@ -2369,7 +2487,7 @@ describe("AgentEvent stream — cleanup lifecycle", () => {
         );
       }
 
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         return new Response(
           JSON.stringify({
             model: "qwen3:8b",
@@ -2515,7 +2633,7 @@ describe("AgentEvent stream — cleanup lifecycle", () => {
         );
       }
 
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         return new Response(
           JSON.stringify({
             model: "qwen3:8b",
@@ -2549,7 +2667,7 @@ describe("AgentEvent stream — cleanup lifecycle", () => {
     }) as unknown as typeof fetch;
 
     const store = new SqliteTriageStore({ dbPath: ":memory:" });
-    store.init();
+    await store.init();
 
     const config = loadConfig({ GATEWAY_API_KEY: "k" });
     const agent = createGmailAssistantAgent({
@@ -2573,7 +2691,7 @@ describe("AgentEvent stream — cleanup lifecycle", () => {
     expect(report.ok).toBe(true);
 
     // All events for the run tree are queryable from the store
-    const tree = store.listEvents("personal", "cleanup-sqlite-1", {
+    const tree = await store.listEvents("personal", "cleanup-sqlite-1", {
       includeDescendants: true,
     });
     const types = tree.map((e) => e.type);
@@ -2593,11 +2711,11 @@ describe("AgentEvent stream — cleanup lifecycle", () => {
 
     // Events survive a fresh connection to the same DB file (durability)
     // verified implicitly by the run summary row:
-    const run = store.getRun("personal", "cleanup-sqlite-1");
+    const run = await store.getRun("personal", "cleanup-sqlite-1");
     expect(run?.status).toBe("completed");
     expect(run?.totalTokens).toBe(120);
 
-    store.close();
+    await store.close();
   });
 
   it("emits run.heartbeat events during the run and stops them at run.finished", async () => {
@@ -2627,7 +2745,7 @@ describe("AgentEvent stream — cleanup lifecycle", () => {
         );
       }
 
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         // Simulate a slow LLM call so the 20ms heartbeat timer fires mid-run
         await new Promise((resolve) => setTimeout(resolve, 60));
         return new Response(
@@ -2729,7 +2847,7 @@ describe("AgentEvent stream — cleanup lifecycle", () => {
         );
       }
 
-      if (url.includes("/api/v1/chat/completions")) {
+      if (url.includes("/v1/chat/completions")) {
         attempts++;
         if (attempts === 1) {
           return new Response(

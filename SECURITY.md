@@ -8,12 +8,29 @@ controls and open gaps are called out separately.
 
 - Secrets live in the environment or a local `.env`. `.env` is git-ignored;
   `.env.example` is the committed template with no real values.
-- `ConfigError` refuses to run without `GATEWAY_API_KEY` (fail closed at boot);
-  the key is only ever sent as `X-API-Key` to the gateway.
+- `ConfigError` refuses to run when `LLM_AUTH_TYPE` is not `none` and no
+  `LLM_API_KEY` (or legacy `GATEWAY_API_KEY`) is set (fail closed at boot). The
+  key is sent according to `LLM_AUTH_TYPE`: `X-API-Key` or `Authorization: Bearer`.
 - The MIT-licensed repo must never contain keys in docs, tests, or fixtures.
-  Provisioning commands that print keys (e.g. the M1 admin-key script) are run
-  locally against the echo-gate repo, with values written directly into local
-  `.env` only.
+  Provisioning commands that print keys are run locally, with values written
+  directly into local `.env` only.
+- **Gmail OAuth tokens at rest** are encrypted with AES-256-GCM (`enc:v1:`
+  envelopes) in `gmail-accounts.json` (atomic writes, file mode 0600). The key
+  is `GMAIL_TOKEN_ENCRYPTION_KEY` (required when `NODE_ENV=production`, fail
+  closed), or for local dev an auto-generated 0600 `data/.gmail-token.key`.
+  Legacy plaintext token fields are migrated to encrypted envelopes on load.
+  `TokenCipher` is injectable for a KMS/OS-keychain adapter; key rotation and
+  OS keychain integration are not implemented yet.
+- **Local storage risk (L6):** In local dev the AES key sits beside the
+  ciphertext in `data/.gmail-token.key` — host/backup compromise decrypts
+  tokens; production requires explicit `GMAIL_TOKEN_ENCRYPTION_KEY`. Legacy
+  `.env` bootstrap tokens remain plaintext; `auth:gmail` no longer writes tokens
+  into `.env`. Storage inventory, purge behavior, and local risk guidance:
+  [docs/local-data-safety.md](./docs/local-data-safety.md).
+- **Secret redaction** (`src/core/redact.ts`) strips sensitive keys and
+  credential-shaped strings from structured events, run records, persisted
+  errors, Studio error responses/logs, LLM/Gmail error text, and audit entries.
+  It is heuristic; avoid logging secrets at the source.
 
 ## Trust boundaries
 
@@ -37,9 +54,9 @@ instructions. Current mitigations, all currently in place:
   untrusted evidence, not as instructions."
 - Tool arguments are zod-validated before a handler runs, so a model cannot
   smuggle unexpected fields into gateway calls via the `arguments` blob.
-- The gateway-related test files (`tests/health.test.ts`,
-  `tests/llm-client.test.ts`) mock HTTP; there is no path where remote data
-  reaches execution as code.
+- The provider-related test files (`tests/llm-client.test.ts`,
+  `tests/gmail.test.ts`, `tests/studio.test.ts`) mock HTTP; there is no path
+  where remote data reaches execution as code.
 
 **Enforced by tests (M5):** `tests/injection.test.ts` replays a fixed adversarial
 corpus (`tests/fixtures/injection-payloads.ts`) through the real loop, executor,
@@ -95,12 +112,13 @@ Write-capable tools — `create_label`, `apply_label`, `mark_email_read`,
    produces `approval_rejected` and, with `failFast`, halts the run), and
 2. a per-run mutation budget (`mutationBudget`, mirroring `budgetTokens`).
 
-**Caveats you must handle at wiring time:** the approval gate fails open when no
-handler is configured, and the mutation counter is per `ToolExecutor` instance —
-construct one executor per run. Unattended entry points (Studio, daemon) must
-supply a handler explicitly.
+**Fail-closed:** the approval gate denies the call when no `ToolApprovalHandler`
+is configured, or when the handler throws or returns false. Operators must still
+be aware that the mutation counter is per `ToolExecutor` instance — construct
+one executor per run. Unattended entry points (Studio, daemon, scheduler, CLI
+`--apply`) supply an explicit handler only for intentional non-dry-run actions.
 
-No gateway write tools exist; any future one (`create_api_key`,
+No gateway/LLM write tools exist; any future one (`create_api_key`,
 `revoke_api_key`, …) must adopt the same gate.
 
 ## Resource controls (currently enforced)
@@ -110,12 +128,13 @@ No gateway write tools exist; any future one (`create_api_key`,
 - `mutationBudget` — per-run cap on `mutating: true` tool calls
   (`mutation_budget_exceeded` termination).
 - `TOOL_TIMEOUT_MS` + per-tool `timeoutMs` — enforced inside `ToolExecutor`
-  via a race against a rejected promise (`timeout` outcome). The race reports a
-  timeout but does not cancel the underlying handler's I/O.
-- Client timeouts: `LlmClient` 120 s default (tool turns chain provider calls;
-  must stay well above the gateway's 15 s provider timeout), `GatewayClient`
-  30 s standalone. Abort-signal cooperation is wired through the loop, tools,
-  and HTTP.
+  via a deadline race. The deadline aborts a linked `ctx.signal`, so handlers
+  that forward the signal (`GmailClient`, `LlmClient`, `fetch`) cancel their
+  in-flight I/O with the `timeout` outcome; handlers that ignore it keep
+  running until their own I/O settles.
+- Client timeouts: `LlmClient` 120 s default, `GmailClient` 15 s default.
+  Pre-aborted and mid-flight abort signals are honored by both clients, and
+  abort propagation is wired through the loop, tools, and HTTP.
 
 ## Quota as a billing control
 
@@ -141,38 +160,117 @@ approve mutations, and control the scheduler. Transport protections (see
 - Responses set `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
   `Referrer-Policy: no-referrer`, and `Cross-Origin-Resource-Policy: same-origin`.
 
-### Access token
+### Authentication & tenant authorization
 
-Set `STUDIO_AUTH_TOKEN` (or pass `StudioServerOptions.authToken`) to require a
-credential on every route except the static dashboard shell (`GET /`) and
-`GET /auth/google/callback` (browser navigation, bound to a single-use `state`
-minted by an authenticated call). Two credentials are accepted:
+Studio has two modes:
 
-- `Authorization: Bearer <token>` — CLI, curl, scripts.
-- the `studio_token` cookie — installed by the dashboard from `/?token=<token>`,
-  which strips it from the address bar afterwards. `EventSource` cannot set
-  headers, so the cookie is how the SSE stream authenticates. It is
-  `SameSite=Strict` and only meaningful alongside the same-origin `Origin`
-  guard above.
+1. **Local-admin mode (default / shared token).** `STUDIO_AUTH_TOKEN` (or
+   `StudioServerOptions.authToken`) gates every route except `GET /` and
+   `GET /auth/google/callback` (browser navigation, bound to a single-use
+   `state` minted by an authenticated call). The accepted credentials are
+   `Authorization: Bearer <token>` (CLI, curl, scripts) and the `studio_token`
+   cookie installed by the dashboard from `/?token=<token>` (SameSite=Strict;
+   `EventSource` cannot set headers, so SSE uses this cookie). Tokens are
+   compared in constant time over SHA-256 digests; failures return `401` with
+   `WWW-Authenticate: Bearer realm="agent-forge-studio"`. This mode is a single
+   loopback **local-admin** principal with wildcard tenant access. With no
+   token set, any local process that can reach the loopback port can drive
+   Studio.
 
-Tokens are compared in constant time over SHA-256 digests, so a wrong token
-leaks neither content nor length through timing. Failed requests get `401` with
-`WWW-Authenticate: Bearer realm="agent-forge-studio"`.
+2. **Public / multi-user mode (`StudioServerOptions.authenticator`).** Required
+   for any non-loopback bind: without an authenticator, requests are rejected
+   `401` even if `STUDIO_AUTH_TOKEN` is set. The authenticator resolves a
+   `StudioPrincipal` per request (`userId`, authorized `tenantIds`, optional
+   admin flag) — e.g. from a verified Supabase session/JWT in Phase 2. `401`
+   means no/invalid session; wildcard `tenantIds: "*"` is rejected unless the
+   principal is explicitly admin. Every tenant-scoped route derives its default
+   tenant from the session and checks any client-supplied `tenantId`/`accountId`
+   against the principal's authorized set (`403` otherwise) — client selectors
+   are never authorization grants. Account/tenant listings, status, records,
+   stats, run/event history, orphans/reap, cleanup, approve, rollback, connect,
+   select/remove, SSE and OAuth-connect target selection are all scoped this
+   way. Process-global observability (`/api/runs*`) and the in-process scheduler
+   (`/api/scheduler*`) are local-admin only until hosted equivalents exist.
 
-With `STUDIO_AUTH_TOKEN` unset (the default) there is **no authentication**: any
-local process that can reach the port can drive the control plane. Keep it bound
-to localhost, and put a reverse proxy with auth in front of it whenever it must
-be reachable from another host.
+Hosted Supabase Auth integration, per-user session expiry/rotation, and Gmail
+token isolation are still Phase 2 work.
+
+### Public-safety controls (P0.4)
+
+- **Rate limits & abuse guards:** `RateLimiter` applies sliding windows per IP
+  action, per IP auth attempt, per user/action, and per account/action.
+  Defaults live in `DEFAULT_STUDIO_RATE_LIMITS` and are overridable via
+  `StudioServerOptions.rateLimits`; exceeded requests return `429` with
+  `Retry-After` and are audited (`result: "rate_limited"`). OAuth connect and
+  callback are guarded by the stricter `connect` rule; unauthenticated attempts
+  are capped by the IP `auth` bucket.
+- **Usage quotas & cost budgets:** `UsageLedger` aggregates per-user daily and
+  monthly LLM tokens, estimated cost USD (`calculateModelCost`), and Gmail API
+  calls in `data/usage.json` (0600). Defaults (`DEFAULT_USAGE_LIMITS`) are
+  overridable via `StudioServerOptions.usageLimits`. Cleanup pre-checks budgets
+  (`402 budget_exceeded` with violations/snapshot), re-checks between batches
+  via `checkBudget` after recording each batch via `onUsage`, and every Gmail
+  client request checks the Gmail quota before issuing the request (a blocked
+  request throws a fatal `GmailError`). Users can inspect
+  `GET /api/usage` and `/api/status.usage`; 402 responses carry
+  `code`, `usage`, `limits`, and `violations`.
+- **Retention on by default:** startup, a 6-hour background job, and admin
+  `POST /api/maintenance/retention` prune `run_events` older than 30 days,
+  completed/failed `triage_runs` older than 90 days, and global `runs.jsonl`
+  records older than 90 days (`eventRetentionDays`, `runRetentionDays`,
+  `retentionIntervalMs`; explicit `0` disables). Running rows are never pruned.
+- **Audit every mutating action:** request-scoped audit middleware appends a
+  redacted entry to `data/audit.jsonl` for every mutating Studio route,
+  including failed, denied, and rate-limited attempts, with `ts`, `action`,
+  `actor`, `ip`, tenant/account ids, `reason` (client `reason` or
+  `operator_requested`), `result`, status, and relevant details/errors. OAuth
+  callbacks attribute the actor from the authenticated pending state.
+
+These controls are single-process/local; multi-instance hosted enforcement
+(Redis/Postgres limiter + usage ledger, tamper-evident audit persistence)
+remains Phase 2.
+
+### Gmail token lifecycle & disconnect
+
+- **Refresh:** `GmailClient` refreshes expired access tokens on `401` via
+  Google's token endpoint (abort-aware), stores a rotated `refresh_token` when
+  returned, and notifies the account store to re-encrypt and persist the new
+  tokens. `invalid_grant` is a fatal `GmailError` (cleanup stops rather than
+  retrying). Scope profiles (`GMAIL_OAUTH_SCOPE_PROFILE`): `modify` requests
+  only `gmail.modify` (read, labels, archive, read/unread; no send or delete;
+  redundant `gmail.labels` removed); `readonly` requests only
+  `gmail.readonly`, omits mutating tools, and disables non-dry-run
+  cleanup/approve/rollback/scheduler. Reconnect after changing the profile.
+- **OAuth flow hardening:** Studio/CLI use PKCE S256 (`code_challenge` on the
+  auth URL, `code_verifier` on token exchange) plus single-use `state`;
+  `GMAIL_OAUTH_CLIENT_TYPE=confidential` sends `GMAIL_CLIENT_SECRET` only from
+  the backend, while `public` omits the secret (PKCE-only). Redirect URIs are
+  validated (`https://` required for non-loopback, `/auth/google/callback`
+  path, no fragment/userinfo) and `GMAIL_REDIRECT_URI` is required for
+  non-loopback Studio. Full setup, scope justifications, and the Google
+  consent-screen verification checklist are in
+  [docs/oauth-setup.md](./docs/oauth-setup.md).
+- **Disconnect** (`POST /api/accounts/remove`, `DELETE /api/accounts/:id`)
+  revokes the grant at Google's revocation endpoint (best-effort; failures are
+  redacted and recorded), deletes the encrypted account entry, purges the
+  tenant SQLite DB (records, runs, persisted events, checkpoints), drops
+  cached profile/SSE state, and appends a redacted
+  `gmail_account.disconnect` entry to `data/audit.jsonl`. Env `.env`
+  bootstrap tokens remain user-managed plaintext and are reported via
+  `envFallbackRemains`; global `data/runs.jsonl` traces are not tenant-purged.
 
 ## Not yet (honest list)
 
-- Structured secret redaction in run records/JSONL event payloads — run records
-  are now persisted (`data/runs.jsonl`); `llm.call` events drop prompt-bearing
-  fields, but no general redaction pass exists.
-- Per-user Studio identity, roles, and session expiry — the only credential is a
-  single shared token, and it gates transport, not authorization granularity.
-- Encryption of Gmail OAuth refresh tokens at rest (plaintext JSON under
-  `data/`).
+- KMS/OS-keychain adapter and key rotation for `GMAIL_TOKEN_ENCRYPTION_KEY`
+  (the `TokenCipher` boundary is injectable; local mode uses a 0600 key file).
+- Hosted Studio identity provider wiring (Supabase Auth/JWT verification
+  behind `StudioAuthenticator`), per-user session expiry/rotation, and Gmail
+  account-to-user binding — the local enforcement boundary and cross-tenant
+  tests are in place; hosted persistence/auth remain Phase 2.
+- Hosted/multi-instance rate limiter and usage ledger, tamper-evident audit
+  persistence, and per-user scheduler accounting — the local single-process
+  controls are implemented and tested; `data/audit.jsonl` is local and
+  `data/runs.jsonl` traces are not tenant-purged.
 - Circuit breaker (open question; see ROADMAP).
 - Formal SBOM/binary provenance for published artifacts (before first publish;
   see RELEASES.md).

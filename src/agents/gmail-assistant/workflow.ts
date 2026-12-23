@@ -9,6 +9,7 @@ import type { TokenUsage, ToolApprovalHandler } from "../../core/types.js";
 import { emptyUsage } from "../../core/types.js";
 import { ToolExecutor } from "../../core/tools/executor.js";
 import { ToolRegistry } from "../../core/tools/registry.js";
+import { redactText } from "../../core/redact.js";
 import type { GmailClient, GmailMessageDetail } from "../../tools/gmail/gmail-client.js";
 import { createApplyLabelTool, createCreateLabelTool } from "../../tools/gmail/index.js";
 import { evaluateInboxPolicy, type PolicyDecision, type PolicyOptions } from "./policy.js";
@@ -254,7 +255,7 @@ export async function* runClassificationWorkflowStepwise(
       },
       durationMs: Date.now() - startedAt,
       usage: classRes.usage,
-      error: classRes.error || "Model classification failed for batch",
+      error: redactText(classRes.error || "Model classification failed for batch"),
       rawContent: classRes.rawContent,
     };
     yield { phase: "complete", report: errorReport };
@@ -314,6 +315,7 @@ export async function* runClassificationWorkflowStepwise(
   }
 
   // 6. Execute label application if not in dry-run mode (Phase 6 delta application)
+  let blockedMutations = 0;
   if (!dryRun) {
     const labelManager = new LabelManager(gmailClient, opts?.policyOptions?.taxonomy);
     await labelManager.loadLabels(runOpts?.signal);
@@ -385,6 +387,7 @@ export async function* runClassificationWorkflowStepwise(
       try {
         if (mutationBlockReason) {
           rec.error = mutationBlockReason;
+          blockedMutations++;
         } else {
           const targetAddLabelIds = hasLabelsToApply
             ? (await resolveIds(rec.policy.labelsToApply, true)).filter(
@@ -415,7 +418,7 @@ export async function* runClassificationWorkflowStepwise(
               { runId: runOpts?.runId ?? "gmail-workflow", signal: runOpts?.signal },
             );
             if (!outcome.ok) {
-              rec.error = outcome.error?.message ?? "Label application failed";
+              rec.error = redactText(outcome.error?.message ?? "Label application failed");
             } else {
               rec.appliedLabelIds = targetAddLabelIds;
               rec.removedLabelIds = targetRemoveLabelIds;
@@ -423,7 +426,7 @@ export async function* runClassificationWorkflowStepwise(
           }
         }
       } catch (err) {
-        rec.error = err instanceof Error ? err.message : String(err);
+        rec.error = redactText(err instanceof Error ? err.message : String(err));
       }
 
       yield {
@@ -465,8 +468,13 @@ export async function* runClassificationWorkflowStepwise(
     if (r.policy.archiveCandidate) summary.archiveCandidateCount++;
   }
 
+  const mutationBlockedError =
+    blockedMutations > 0
+      ? `Mutating label actions were blocked for ${blockedMutations} message(s): explicit approval handler and mutation budget are required (fail-closed).`
+      : undefined;
+
   const report: GmailBatchReport = {
-    ok: true,
+    ok: !mutationBlockedError,
     dryRun,
     query: query ?? "",
     totalFetched: messages.length,
@@ -476,6 +484,7 @@ export async function* runClassificationWorkflowStepwise(
     summary,
     durationMs: Date.now() - startedAt,
     usage: classRes.usage,
+    ...(mutationBlockedError ? { error: mutationBlockedError } : {}),
   };
 
   yield { phase: "complete", report };

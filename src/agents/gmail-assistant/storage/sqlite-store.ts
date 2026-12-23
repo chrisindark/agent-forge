@@ -5,13 +5,15 @@
  * and file-per-tenant physical isolation without experimental runtime warnings.
  */
 import Database from "better-sqlite3";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, rmdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { AgentEvent, AgentEventSink } from "../../../core/tracing/events.js";
 import type {
   CheckpointRecord,
   ListEventsOptions,
   ListRecordsOptions,
+  TailEventsOptions,
+  TailEventsResult,
   TriageRecord,
   TriageRecordStatus,
   TriageRunRecord,
@@ -25,6 +27,10 @@ export interface SqliteTriageStoreOptions {
   /** Specific database file path or ":memory:" to override per-tenant file resolution. */
   dbPath?: string;
 }
+
+import { isValidTenantId } from "./tenant.js";
+
+export { isValidTenantId } from "./tenant.js";
 
 interface TenantDbConnection {
   db: Database.Database;
@@ -67,7 +73,7 @@ export class SqliteTriageStore implements TriageStore {
     this.dbPath = opts?.dbPath;
   }
 
-  init(): void {
+  async init(): Promise<void> {
     // If a static dbPath was provided, open it eagerly
     if (this.dbPath) {
       this.getConn("default");
@@ -75,6 +81,9 @@ export class SqliteTriageStore implements TriageStore {
   }
 
   private getConn(tenantId: string): TenantDbConnection {
+    if (!isValidTenantId(tenantId)) {
+      throw new Error(`Invalid tenant identifier: "${tenantId}"`);
+    }
     if (this.closed) {
       throw new Error("Triage store is closed; refusing to reopen a connection.");
     }
@@ -225,7 +234,7 @@ export class SqliteTriageStore implements TriageStore {
 
     // Prepare Statements
     const stmtIsProcessed = db.prepare(
-      "SELECT 1 FROM processed_messages WHERE tenant_id = ? AND message_id = ? LIMIT 1",
+      "SELECT 1 FROM processed_messages WHERE tenant_id = ? AND message_id = ? AND status <> 'failed' LIMIT 1",
     );
 
     const stmtInsertRecord = db.prepare(`
@@ -235,7 +244,11 @@ export class SqliteTriageStore implements TriageStore {
         confidence, labels_applied, labels_removed, retained_in_inbox, status, processed_at, error
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(tenant_id, message_id) DO UPDATE SET
+        thread_id = excluded.thread_id,
         run_id = COALESCE(excluded.run_id, processed_messages.run_id),
+        subject = excluded.subject,
+        sender = excluded.sender,
+        received_at = excluded.received_at,
         category = excluded.category,
         importance = excluded.importance,
         urgency = excluded.urgency,
@@ -449,18 +462,18 @@ export class SqliteTriageStore implements TriageStore {
     return conn;
   }
 
-  isProcessed(tenantId: string, messageId: string): boolean {
+  async isProcessed(tenantId: string, messageId: string): Promise<boolean> {
     const conn = this.getConn(tenantId);
     const row = conn.stmtIsProcessed.get(tenantId, messageId);
     return row !== undefined;
   }
 
-  filterUnprocessed(tenantId: string, messageIds: string[]): string[] {
+  async filterUnprocessed(tenantId: string, messageIds: string[]): Promise<string[]> {
     const conn = this.getConn(tenantId);
     return messageIds.filter((id) => conn.stmtIsProcessed.get(tenantId, id) === undefined);
   }
 
-  recordBatch(records: TriageRecord[]): void {
+  async recordBatch(records: TriageRecord[]): Promise<void> {
     if (records.length === 0) return;
 
     // Group by tenantId to minimize connection swaps and transaction boundaries
@@ -534,14 +547,14 @@ export class SqliteTriageStore implements TriageStore {
     };
   }
 
-  getRecord(tenantId: string, messageId: string): TriageRecord | undefined {
+  async getRecord(tenantId: string, messageId: string): Promise<TriageRecord | undefined> {
     const conn = this.getConn(tenantId);
     const row = conn.stmtGetRecord.get(tenantId, messageId) as Record<string, unknown> | undefined;
     if (!row) return undefined;
     return this.mapRowToRecord(row);
   }
 
-  listRecords(tenantId: string, options?: ListRecordsOptions): TriageRecord[] {
+  async listRecords(tenantId: string, options?: ListRecordsOptions): Promise<TriageRecord[]> {
     const conn = this.getConn(tenantId);
     let sql = "SELECT * FROM processed_messages WHERE tenant_id = ?";
     const params: unknown[] = [tenantId];
@@ -575,7 +588,7 @@ export class SqliteTriageStore implements TriageStore {
     return rows.map((row) => this.mapRowToRecord(row));
   }
 
-  countRecords(tenantId: string, options?: ListRecordsOptions): number {
+  async countRecords(tenantId: string, options?: ListRecordsOptions): Promise<number> {
     const conn = this.getConn(tenantId);
     let sql = "SELECT COUNT(*) as cnt FROM processed_messages WHERE tenant_id = ?";
     const params: unknown[] = [tenantId];
@@ -602,13 +615,13 @@ export class SqliteTriageStore implements TriageStore {
     return row ? Number(row.cnt) : 0;
   }
 
-  getRecordsByRun(tenantId: string, runId: string): TriageRecord[] {
+  async getRecordsByRun(tenantId: string, runId: string): Promise<TriageRecord[]> {
     const conn = this.getConn(tenantId);
     const rows = conn.stmtGetRecordsByRun.all(tenantId, runId) as Record<string, unknown>[];
     return rows.map((r) => this.mapRowToRecord(r));
   }
 
-  recordRun(run: TriageRunRecord): void {
+  async recordRun(run: TriageRunRecord): Promise<void> {
     const conn = this.getConn(run.tenantId);
     conn.stmtInsertRun.run(
       run.runId,
@@ -633,29 +646,33 @@ export class SqliteTriageStore implements TriageStore {
     );
   }
 
-  getRun(tenantId: string, runId: string): TriageRunRecord | undefined {
+  async getRun(tenantId: string, runId: string): Promise<TriageRunRecord | undefined> {
     const conn = this.getConn(tenantId);
     const row = conn.stmtGetRun.get(tenantId, runId) as Record<string, unknown> | undefined;
     return row ? this.mapRowToRun(row) : undefined;
   }
 
-  listRuns(tenantId: string, limit = 50): TriageRunRecord[] {
+  async listRuns(tenantId: string, limit = 50): Promise<TriageRunRecord[]> {
     const conn = this.getConn(tenantId);
     const rows = conn.stmtListRuns.all(tenantId, limit) as Record<string, unknown>[];
     return rows.map((r) => this.mapRowToRun(r));
   }
 
-  updateRecordStatus(
+  async updateRecordStatus(
     tenantId: string,
     messageId: string,
     status: TriageRecordStatus,
     error?: string,
-  ): void {
+  ): Promise<void> {
     const conn = this.getConn(tenantId);
     conn.stmtUpdateRecordStatus.run(status, error ?? null, tenantId, messageId);
   }
 
-  applyRecordAction(tenantId: string, messageId: string, labelsRemoved: string[]): void {
+  async applyRecordAction(
+    tenantId: string,
+    messageId: string,
+    labelsRemoved: string[],
+  ): Promise<void> {
     const conn = this.getConn(tenantId);
     conn.db
       .prepare(
@@ -664,13 +681,17 @@ export class SqliteTriageStore implements TriageStore {
       .run(JSON.stringify(labelsRemoved), tenantId, messageId);
   }
 
-  appendEvents(tenantId: string, events: AgentEvent[]): void {
+  async appendEvents(tenantId: string, events: AgentEvent[]): Promise<void> {
     if (events.length === 0) return;
     const conn = this.getConn(tenantId);
     conn.appendEventsMany(events);
   }
 
-  listEvents(tenantId: string, runId: string, options?: ListEventsOptions): AgentEvent[] {
+  async listEvents(
+    tenantId: string,
+    runId: string,
+    options?: ListEventsOptions,
+  ): Promise<AgentEvent[]> {
     const conn = this.getConn(tenantId);
     const limit = options?.limit ?? 1000;
     const rows = (
@@ -682,7 +703,7 @@ export class SqliteTriageStore implements TriageStore {
   }
 
   /** Highest event rowid for a tenant (SSE tail cursor start position). */
-  maxEventRowid(tenantId: string): number {
+  async maxEventRowid(tenantId: string): Promise<number> {
     const conn = this.getConn(tenantId);
     const row = conn.stmtMaxEventRowid.get(tenantId) as Record<string, unknown> | undefined;
     return row ? Number(row.max_rid) : 0;
@@ -693,11 +714,11 @@ export class SqliteTriageStore implements TriageStore {
    * than `afterRowid` (optionally filtered to one run) and the next cursor
    * position. Used by the Studio SSE stream to tail the tenant DB.
    */
-  tailEvents(
+  async tailEvents(
     tenantId: string,
     afterRowid: number,
-    options?: { runId?: string; limit?: number },
-  ): { events: AgentEvent[]; nextRowid: number } {
+    options?: TailEventsOptions,
+  ): Promise<TailEventsResult> {
     const conn = this.getConn(tenantId);
     const limit = options?.limit ?? 500;
     const rows = (
@@ -722,9 +743,23 @@ export class SqliteTriageStore implements TriageStore {
    * (`triage_runs`) are intentionally retained — only the high-volume event
    * stream is pruned.
    */
-  pruneEvents(tenantId: string, olderThanIso: string): number {
+  async pruneEvents(tenantId: string, olderThanIso: string): Promise<number> {
     const conn = this.getConn(tenantId);
     const result = conn.stmtPruneEvents.run(tenantId, olderThanIso);
+    return Number(result.changes);
+  }
+
+  /**
+   * Retention: deletes completed/failed run summary rows older than the ISO
+   * cutoff for one tenant and returns the number removed.
+   */
+  async pruneRuns(tenantId: string, olderThanIso: string): Promise<number> {
+    const conn = this.getConn(tenantId);
+    const result = conn.db
+      .prepare(
+        "DELETE FROM triage_runs WHERE tenant_id = ? AND started_at < ? AND status <> 'running'",
+      )
+      .run(tenantId, olderThanIso);
     return Number(result.changes);
   }
 
@@ -733,7 +768,7 @@ export class SqliteTriageStore implements TriageStore {
    * predates the ISO cutoff (i.e. their process died without recording a
    * completion). Does not modify anything.
    */
-  listOrphanRuns(tenantId: string, olderThanIso: string): TriageRunRecord[] {
+  async listOrphanRuns(tenantId: string, olderThanIso: string): Promise<TriageRunRecord[]> {
     const conn = this.getConn(tenantId);
     const rows = conn.stmtListOrphanRuns.all(tenantId, olderThanIso) as Record<string, unknown>[];
     return rows.map((r) => this.mapRowToRun(r));
@@ -745,13 +780,13 @@ export class SqliteTriageStore implements TriageStore {
    * records in their new state. Idempotent — a second call with the same
    * cutoff reaps nothing.
    */
-  reapOrphanRuns(tenantId: string, olderThanIso: string): TriageRunRecord[] {
+  async reapOrphanRuns(tenantId: string, olderThanIso: string): Promise<TriageRunRecord[]> {
     const conn = this.getConn(tenantId);
     const reaped = conn.reapOrphansTransaction(tenantId, olderThanIso);
     return reaped.map((r) => this.mapRowToRun(r));
   }
 
-  getStats(tenantId: string): TriageStats {
+  async getStats(tenantId: string): Promise<TriageStats> {
     const conn = this.getConn(tenantId);
     const rows = conn.stmtGetStats.all(tenantId) as Array<Record<string, unknown>>;
 
@@ -785,7 +820,7 @@ export class SqliteTriageStore implements TriageStore {
     return stats;
   }
 
-  saveCheckpoint(checkpoint: CheckpointRecord): void {
+  async saveCheckpoint(checkpoint: CheckpointRecord): Promise<void> {
     const conn = this.getConn(checkpoint.tenantId);
     conn.stmtSaveCheckpoint.run(
       checkpoint.tenantId,
@@ -798,7 +833,7 @@ export class SqliteTriageStore implements TriageStore {
     );
   }
 
-  getCheckpoint(tenantId: string, query: string): CheckpointRecord | undefined {
+  async getCheckpoint(tenantId: string, query: string): Promise<CheckpointRecord | undefined> {
     const conn = this.getConn(tenantId);
     const row = conn.stmtGetCheckpoint.get(tenantId, query) as Record<string, unknown> | undefined;
     if (!row) return undefined;
@@ -814,7 +849,104 @@ export class SqliteTriageStore implements TriageStore {
     };
   }
 
-  close(): void {
+  /**
+   * Permanently removes a tenant's SQLite database (both supported layouts),
+   * including WAL/SHM sidecars, after closing its cached connection.
+   */
+  async dropTenant(tenantId: string): Promise<void> {
+    if (!isValidTenantId(tenantId)) {
+      throw new Error(`Invalid tenant identifier: "${tenantId}"`);
+    }
+    if (this.closed) {
+      throw new Error("Triage store is closed; refusing to touch tenant files.");
+    }
+    if (this.dbPath) {
+      // Static/shared dbPath (including :memory:): delete this tenant's rows
+      // while preserving other tenants in the same database.
+      const conn = this.getConn(tenantId);
+      const tx = conn.db.transaction(() => {
+        for (const table of ["processed_messages", "checkpoints", "triage_runs", "run_events"]) {
+          conn.db.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(tenantId);
+        }
+      });
+      tx();
+      return;
+    }
+    const existing = this.connections.get(tenantId);
+    if (existing) {
+      try {
+        existing.db.close();
+      } catch {
+        // Ignore already closed handles.
+      }
+      this.connections.delete(tenantId);
+    }
+
+    const tenantDirs = [
+      resolve(this.baseDir, tenantId),
+      resolve(this.baseDir, "tenants", tenantId),
+    ];
+    for (const dir of tenantDirs) {
+      for (const name of ["triage.db", "triage.db-wal", "triage.db-shm"]) {
+        rmSync(resolve(dir, name), { force: true });
+      }
+      try {
+        rmdirSync(dir);
+      } catch {
+        // Not empty / missing — leave directory in place.
+      }
+    }
+    try {
+      rmdirSync(resolve(this.baseDir, "tenants"));
+    } catch {
+      // Parent tenants dir missing or has other tenants.
+    }
+  }
+
+  async listTenantIds(): Promise<string[]> {
+    if (this.closed) {
+      throw new Error("Triage store is closed; refusing to inspect tenant files.");
+    }
+    const ids = new Set<string>();
+    if (this.dbPath) {
+      // Static file DBs share one file; :memory: opens a separate DB per
+      // tenant connection. Query every open connection so tenant ids with
+      // actual rows are discovered in both cases.
+      for (const conn of this.connections.values()) {
+        for (const table of ["processed_messages", "checkpoints", "triage_runs", "run_events"]) {
+          const rows = conn.db.prepare(`SELECT DISTINCT tenant_id FROM ${table}`).all() as Array<{
+            tenant_id: string;
+          }>;
+          for (const row of rows) {
+            if (row.tenant_id && isValidTenantId(row.tenant_id)) ids.add(row.tenant_id);
+          }
+        }
+      }
+    } else {
+      for (const id of this.connections.keys()) {
+        if (isValidTenantId(id)) ids.add(id);
+      }
+      for (const dir of [this.baseDir, resolve(this.baseDir, "tenants")]) {
+        if (!existsSync(dir)) continue;
+        try {
+          for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            if (
+              entry.isDirectory() &&
+              isValidTenantId(entry.name) &&
+              existsSync(resolve(dir, entry.name, "triage.db"))
+            ) {
+              ids.add(entry.name);
+            }
+          }
+        } catch {
+          // Ignore unreadable directories.
+        }
+      }
+    }
+    return Array.from(ids).sort();
+  }
+
+  async close(): Promise<void> {
     this.closed = true;
     for (const conn of this.connections.values()) {
       try {
@@ -854,12 +986,9 @@ function mapRowToEvent(row: Record<string, unknown>): AgentEvent {
  */
 export function createStoreEventSink(store: TriageStore): AgentEventSink {
   return (event) => {
-    if (!store.appendEvents) return;
     const result = store.appendEvents(event.tenantId ?? "default", [event]);
-    if (result instanceof Promise) {
-      result.catch(() => {
-        // Diagnostics-only: event persistence failures never abort the run.
-      });
-    }
+    result.catch(() => {
+      // Diagnostics-only: event persistence failures never abort the run.
+    });
   };
 }

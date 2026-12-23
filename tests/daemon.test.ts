@@ -503,6 +503,24 @@ describe("Gmail Assistant DaemonRunner (Phase 8B)", () => {
     }
   });
 
+  it("forwards approval handler and mutation budget to cleanupInbox", async () => {
+    const approvalHandler = async () => true;
+    const daemon = new DaemonRunner(mockAgent, {
+      dataDir: tempDir,
+      tenantId: "apply-tenant",
+      dryRun: false,
+      approvalHandler,
+      mutationBudget: 25,
+    });
+
+    await daemon.runOnce();
+
+    const callOpts = mockCleanupInbox.mock.calls[0]?.[0];
+    expect(callOpts?.dryRun).toBe(false);
+    expect(callOpts?.approvalHandler).toBe(approvalHandler);
+    expect(callOpts?.mutationBudget).toBe(25);
+  });
+
   it("constructs via factory createDaemonRunner", () => {
     const daemon = createDaemonRunner(mockAgent, {
       dataDir: tempDir,

@@ -105,7 +105,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const store = new SqliteTriageStore({ dataDir });
+  const store = new SqliteTriageStore({ baseDir: dataDir });
 
   // --events selects where each iteration's AgentEvent envelope stream goes.
   const eventSinks: AgentEventSink[] = [];
@@ -151,6 +151,9 @@ async function main(): Promise<void> {
     maxTotalMessages: opts.maxTotalMessages,
     query: opts.query,
     dryRun: opts.dryRun,
+    // Explicit `--apply` is the local operator's approval; dry-run stays read-only.
+    approvalHandler: opts.dryRun ? undefined : async () => true,
+    mutationBudget: opts.dryRun ? 0 : Math.max(1, opts.maxTotalMessages * 5),
     allowArchiving: opts.archive,
     allowMarkAsRead: opts.markRead,
     delayBetweenBatchesMs: opts.delayMs,

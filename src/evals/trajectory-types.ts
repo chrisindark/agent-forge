@@ -51,7 +51,7 @@ export interface TrajectoryFixture {
   id: string;
   name: string;
   description: string;
-  agent: "gateway" | "gmail-assistant";
+  agent: "gmail-assistant";
   userPrompt: string;
   turns: TrajectoryTurn[];
   expected: ExpectedTrajectory;

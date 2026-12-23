@@ -26,7 +26,7 @@
       "id": "llm-client",
       "readmeCapability": "OpenAI-compatible LLM client:",
       "doc": "README.md",
-      "claim": "Chat completion transport with effective-model read-back, request ID minting (`af-<uuid>`), and gateway metadata capture.",
+      "claim": "Chat completion transport with effective-model read-back, request ID minting (`af-<uuid>`), and optional provider metadata capture.",
       "source": "src/core/llm-client.ts",
       "export": "LlmClient",
       "test": "tests/llm-client.test.ts",
@@ -43,14 +43,14 @@
       "testNeedle": "runAgent"
     },
     {
-      "id": "gateway-client",
-      "readmeCapability": "Gateway client transport:",
+      "id": "llm-transport",
+      "readmeCapability": "Provider-agnostic LLM transport:",
       "doc": "README.md",
-      "claim": "HTTP transport adapter for the configured gateway with API key injection, `Retry-After` extraction for callers, and a typed error taxonomy. Currently wired to Echo Gate.",
-      "source": "src/core/gateway/gateway-client.ts",
-      "export": "GatewayClient",
-      "test": "tests/health.test.ts",
-      "testNeedle": "GatewayClient"
+      "claim": "Configurable base URL/auth/path/timeout for any OpenAI-compatible chat-completions endpoint.",
+      "source": "src/core/llm-client.ts",
+      "export": "LlmClient",
+      "test": "tests/llm-client.test.ts",
+      "testNeedle": "LlmClient"
     },
     {
       "id": "config-validation",
@@ -71,16 +71,6 @@
       "export": "RunTracer",
       "test": "tests/tracing.test.ts",
       "testNeedle": "RunTracer"
-    },
-    {
-      "id": "gateway-diagnostics",
-      "readmeCapability": "Gateway diagnostics toolset:",
-      "doc": "README.md",
-      "claim": "Read-only tools over gateway traces, analytics dashboards, latency reports, LLM usage/spend rows, and cache-retrieval/rerank diagnostics.",
-      "source": "src/tools/gateway/traces.ts",
-      "export": "createListTracesTool",
-      "test": "tests/gateway-diagnostic.test.ts",
-      "testNeedle": "createListTracesTool"
     },
     {
       "id": "gmail-assistant",

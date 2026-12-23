@@ -291,7 +291,7 @@ async function run(opts: CliOptions): Promise<void> {
   const store = new SqliteTriageStore({
     baseDir: dataDir,
   });
-  store.init();
+  await store.init();
 
   const agent = createGmailAssistantAgent({ config, gmailClient: client });
 
@@ -322,7 +322,7 @@ async function run(opts: CliOptions): Promise<void> {
   // Retention (opt-in): prune persisted events older than the window.
   if (opts.eventsRetentionDays > 0) {
     const cutoff = new Date(Date.now() - opts.eventsRetentionDays * 86_400_000).toISOString();
-    const pruned = store.pruneEvents(tenantId, cutoff);
+    const pruned = await store.pruneEvents(tenantId, cutoff);
     if (pruned > 0) {
       new EventPublisher({
         runId,
@@ -369,7 +369,7 @@ async function run(opts: CliOptions): Promise<void> {
     );
 
     // Inspect existing checkpoint
-    const existingCp = store.getCheckpoint(tenantId, opts.query);
+    const existingCp = await store.getCheckpoint(tenantId, opts.query);
     if (existingCp && opts.resume && !opts.pageToken) {
       console.log(
         `[Checkpoint] Resuming from pageToken: "${existingCp.nextPageToken || existingCp.pageToken}" (previously processed: ${existingCp.totalProcessed})`,
@@ -447,12 +447,12 @@ async function run(opts: CliOptions): Promise<void> {
       },
     );
   } catch (err) {
-    store.close();
+    await store.close();
     emitFatal(err instanceof Error ? err.message : String(err));
     return;
   }
 
-  store.close();
+  await store.close();
 
   // Machine contract: stdout carries exactly one final JSON response.
   if (opts.json) {
@@ -509,6 +509,7 @@ async function run(opts: CliOptions): Promise<void> {
     const previewCount = Math.min(report.records.length, 5);
     for (let i = 0; i < previewCount; i++) {
       const rec = report.records[i];
+      if (!rec) continue;
       console.log(
         `[${i + 1}] MESSAGE ID: ${rec.messageId} | From: ${rec.from?.slice(0, 30)} | ` +
           `Subject: "${rec.subject?.slice(0, 35)}"`,

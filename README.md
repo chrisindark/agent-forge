@@ -2,8 +2,7 @@
 
 Agent Forge is an agent framework with a built-in execution harness, written in
 TypeScript for Node 20+. It runs agents against any OpenAI-compatible LLM
-endpoint, with **Echo Gate** (`http://localhost:8000`) as the current
-reference gateway.
+endpoint (Ollama, Hugging Face, OpenAI, vLLM, LM Studio, or any compatible gateway).
 
 **Status: M0–M6 shipped** — config, tool system, gateway client, LLM client,
 agent loop, run tracing, the full nine-tool read-only gateway diagnostics
@@ -25,11 +24,8 @@ Three layers plus an entry point:
 
 Guiding principles:
 
-- **Harness first, agents second.** The runtime is provider-agnostic; the
-  configured gateway's specifics (`cache_info`, `service_name`, exact hashes)
-  live in an adapter layer (`src/core/gateway/`, `src/tools/gateway/`, and the
-  agent wiring in `src/agents/gmail-assistant/agent.ts`). Echo Gate is the
-  current first target.
+- **Harness first, agents second.** The runtime is provider-agnostic; optional
+  provider-specific fields are isolated behind config/wiring (`LLM_*`, `extraBody`).
 - **Read-only before mutating.** The gateway diagnostics catalog is strictly
   read-only. The Gmail
   assistant's mutating tools (`create_label`, `apply_label`, `mark_email_read`,
@@ -42,12 +38,12 @@ Guiding principles:
 
 - **Tool registry and schema derivation:** Type-safe tool definitions (`defineTool`) with OpenAI parameter schema generation.
 - **Never-throwing tool execution:** Bounded tool execution returning structured `ToolOutcome` objects without throwing.
-- **OpenAI-compatible LLM client:** Chat completion transport with effective-model read-back, request ID minting (`af-<uuid>`), and gateway metadata capture.
+- **OpenAI-compatible LLM client:** Chat completion transport with effective-model read-back, request ID minting (`af-<uuid>`), and optional provider metadata capture.
 - **Agent reasoning loop:** Multi-turn tool execution loop with priority stop conditions (final answer, abort, token budget, max steps).
-- **Gateway client transport:** HTTP transport adapter for the configured gateway with API key injection, `Retry-After` extraction for callers, and a typed error taxonomy. Currently wired to Echo Gate.
+- **Provider-agnostic LLM transport:** Configurable base URL/auth/path/timeout for any OpenAI-compatible chat-completions endpoint.
 - **Environment configuration validation:** Strict Zod schema validating and aggregating environment configuration.
 - **Run tracing and cost accounting:** JSONL run records capturing per-step latency, token usage, `cache_info`, and estimated cost.
-- **Gateway diagnostics toolset:** Read-only tools over gateway traces, analytics dashboards, latency reports, LLM usage/spend rows, and cache-retrieval/rerank diagnostics.
+
 - **Gmail assistant agent:** Batch triage workflow with deterministic safety policy, label management, and rollback.
 - **Mutating-tool approval gates:** `ToolApprovalHandler` review plus per-run mutation budgets for write-capable tools.
 - **Embedded Studio control plane:** Local web dashboard for triage runs, approval review, scheduling, and trace inspection, with opt-in shared-token authentication (`STUDIO_AUTH_TOKEN`).
@@ -60,21 +56,18 @@ Guiding principles:
 ```bash
 npm install
 
-cp .env.example .env        # then set GATEWAY_API_KEY
-npm test                    # hermetic tests — no gateway needed
-npm run smoke               # live single-turn probe; needs a running gateway
+cp .env.example .env        # then set LLM_BASE_URL / LLM_AUTH_TYPE / LLM_API_KEY as needed
+npm test                    # hermetic tests — no endpoint needed
+npm run smoke               # live single-turn probe; needs a running LLM endpoint
 ```
 
-Set `GATEWAY_URL` / `GATEWAY_API_KEY` (and adjust `GATEWAY_API_KEY` provisioning
-per [docs/getting-started.md](./docs/getting-started.md)). Full variable
-reference: [CONFIGURATION.md](./CONFIGURATION.md).
+Set `LLM_BASE_URL` / `LLM_AUTH_TYPE` / `LLM_CHAT_COMPLETIONS_PATH` / `LLM_API_KEY` (or `GATEWAY_*` fallback) for your provider. Full variable reference: [CONFIGURATION.md](./CONFIGURATION.md).
 
 ## Repository layout
 
 ```
 src/
   core/            provider-agnostic runtime (types, config, loop, tools, errors)
-    gateway/       typed HTTP client (transport adapter for the configured gateway)
     tools/         registry + executor (approval gates, mutation budget)
     tracing/       run records, AgentEvent stream, correlation, cost estimation
     llm-client.ts  OpenAI-compatible chat client
@@ -82,7 +75,6 @@ src/
   agents/
     gmail-assistant/ triage workflow, policy, labels, rollback, daemon, storage
   tools/
-    gateway/       diagnostics catalog for the configured gateway (health, traces, analytics, retrieval)
     gmail/         Gmail API client + read/mutating tools
   server/          embedded Studio control plane + dashboard
   evals/           classification and trajectory evaluation harness
@@ -114,7 +106,7 @@ examples/          runnable examples index
 | [docs/caching.md](./docs/caching.md) | Exact/semantic cache, `cache_info`, tool-turn bypass |
 | [docs/token-accounting.md](./docs/token-accounting.md) | Usage tracking, budgets, reasoning-model traps |
 | [docs/rate-limiting.md](./docs/rate-limiting.md) | Quota rules, 429s, Retry-After, timeouts |
-| [docs/analytics.md](./docs/analytics.md) | Gateway analytics + run records (M3) |
+
 | [docs/deployment.md](./docs/deployment.md) | Runtime requirements, build output, operational prereqs |
 | [docs/troubleshooting.md](./docs/troubleshooting.md) | Error taxonomy and known failure modes |
 | [docs/faq.md](./docs/faq.md) | Short answers to recurring design questions |

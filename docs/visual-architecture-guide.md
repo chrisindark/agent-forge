@@ -75,7 +75,7 @@ flowchart TD
     end
 
     subgraph EXTERNAL["External Infrastructure"]
-        ConfiguredGateway["Configured Gateway (e.g. Echo Gate, Port 8000)"]
+        ConfiguredGateway["Configured Gateway (e.g. a compatible gateway, Port 8000)"]
         LLMProvider["LLM Provider (Groq / gpt-oss-20b)"]
     end
 

@@ -15,6 +15,7 @@
  * (same posture as ADR 0003 for tool outcomes).
  */
 import type { RunEvent } from "../types.js";
+import { redactValue } from "../redact.js";
 
 export type AgentEventLevel = "debug" | "info" | "warn" | "error";
 
@@ -277,7 +278,7 @@ export class EventPublisher {
       type: input.type,
       agent: this.agent,
       tenantId: this.tenantId,
-      data: input.data,
+      data: redactValue(input.data),
     };
 
     for (const sink of this.sinks) {

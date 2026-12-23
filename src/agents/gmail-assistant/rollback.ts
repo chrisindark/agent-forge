@@ -3,6 +3,7 @@
  * Reverts labels added, restores removed INBOX labels, and updates SQLite audit records.
  */
 import type { GmailClient } from "../../tools/gmail/gmail-client.js";
+import type { ToolApprovalHandler } from "../../core/types.js";
 import { ToolExecutor } from "../../core/tools/executor.js";
 import { ToolRegistry } from "../../core/tools/registry.js";
 import { createApplyLabelTool } from "../../tools/gmail/index.js";
@@ -11,6 +12,8 @@ import type { RollbackItemResult, RollbackRunResult, TriageStore } from "./stora
 
 export interface RollbackOptions {
   signal?: AbortSignal;
+  /** Required approval gate for rollback mutations; omit to fail closed. */
+  approvalHandler?: ToolApprovalHandler;
 }
 
 /**
@@ -72,8 +75,9 @@ export async function rollbackEmail(
       const executor = new ToolExecutor(registry, {
         defaultTimeoutMs: 10_000,
         mutationBudget: 1,
-        // Rollback is an explicit operator action (CLI/Studio button); gate remains fail-closed for unknown callers.
-        approvalHandler: async () => true,
+        // Rollback is an undo mutation and is still gated: the explicit
+        // operator surfaces (CLI/Studio) supply an approval handler.
+        approvalHandler: opts?.approvalHandler,
       });
       const outcome = await executor.run(
         {
@@ -95,10 +99,8 @@ export async function rollbackEmail(
       }
     }
 
-    // Update record status in SQLite
-    if (store.updateRecordStatus) {
-      await store.updateRecordStatus(tenantId, messageId, "rolled_back");
-    }
+    // Update record status in the store
+    await store.updateRecordStatus(tenantId, messageId, "rolled_back");
 
     return {
       messageId,
@@ -108,9 +110,9 @@ export async function rollbackEmail(
     };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    if (store.updateRecordStatus) {
-      await store.updateRecordStatus(tenantId, messageId, "failed", errMsg);
-    }
+    // Keep the record rollback-eligible after a failed attempt so the
+    // operator can retry once the transient failure/approval issue is fixed.
+    await store.updateRecordStatus(tenantId, messageId, "applied", errMsg);
     return {
       messageId,
       labelsRestored: [],
@@ -131,10 +133,10 @@ export async function rollbackRun(
   runId: string,
   opts?: RollbackOptions,
 ): Promise<RollbackRunResult> {
-  let records = store.getRecordsByRun ? await store.getRecordsByRun(tenantId, runId) : [];
+  let records = await store.getRecordsByRun(tenantId, runId);
 
-  // Fallback to listRecords if getRecordsByRun not available
-  if (records.length === 0 && store.listRecords) {
+  // Fallback to listRecords for stores that only index by run via listing
+  if (records.length === 0) {
     const all = await store.listRecords(tenantId, { runId, limit: 1000 });
     records = all.filter((r) => r.runId === runId);
   }
@@ -155,8 +157,8 @@ export async function rollbackRun(
     }
   }
 
-  // Update run record in SQLite if all were rolled back
-  if (store.getRun && store.recordRun) {
+  // Update run record only when every applied message rolled back.
+  if (totalFailed === 0 && appliedRecords.length > 0) {
     const run = await store.getRun(tenantId, runId);
     if (run) {
       run.status = "rolled_back";

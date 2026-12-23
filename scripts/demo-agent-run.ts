@@ -2,7 +2,6 @@ import dotenv from "dotenv";
 import { resolve } from "node:path";
 import { loadConfig } from "../src/core/config.js";
 import { createGmailAssistantAgent } from "../src/agents/gmail-assistant/agent.js";
-import { GatewayClient } from "../src/core/gateway/gateway-client.js";
 import { RunTracer } from "../src/core/tracing/run-tracer.js";
 
 dotenv.config({ path: resolve(import.meta.dirname, "../.env") });
@@ -10,21 +9,7 @@ dotenv.config({ path: resolve(import.meta.dirname, "../.env") });
 async function main() {
   const config = loadConfig();
 
-  // 1. Optional fast pre-flight check before invoking the LLM
-  const gateway = new GatewayClient({
-    baseUrl: config.GATEWAY_URL,
-    apiKey: config.GATEWAY_API_KEY,
-    timeoutMs: 3000,
-  });
-  const health = await gateway.health().catch(() => null);
-  if (!health || health.degraded.includes("ready")) {
-    console.error(`\n[Error] Echo Gate is unreachable at ${config.GATEWAY_URL}.`);
-    console.error("Please verify that Echo Gate is running.\n");
-    process.exitCode = 1;
-    return;
-  }
-
-  // 2. Run agent with complete event tracing and persistence
+  // Run agent with complete event tracing and persistence
   const tracer = new RunTracer();
   const traceSink = tracer.createSink();
   const agent = createGmailAssistantAgent({ config });
@@ -57,7 +42,7 @@ async function main() {
     },
   );
 
-  // 3. Inspect final outcome
+  // Inspect final outcome
   if (!result.ok) {
     console.error(`Agent run failed: ${result.error}`);
     process.exitCode = 1;

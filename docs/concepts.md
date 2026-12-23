@@ -95,5 +95,5 @@ model allowlist, `cache_info` introspection — are injected at wiring time
 Consequences of that design, and the gateway's cache behavior itself:
 [caching.md](./caching.md).
 
-For the current reference gateway (Echo Gate), see
+For the current reference gateway (a compatible gateway), see
 [ARCHITECTURE.md](../ARCHITECTURE.md) and topical docs.
