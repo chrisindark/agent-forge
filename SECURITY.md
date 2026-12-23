@@ -21,6 +21,12 @@ controls and open gaps are called out separately.
   Legacy plaintext token fields are migrated to encrypted envelopes on load.
   `TokenCipher` is injectable for a KMS/OS-keychain adapter; key rotation and
   OS keychain integration are not implemented yet.
+- **Local storage risk (L6):** In local dev the AES key sits beside the
+  ciphertext in `data/.gmail-token.key` — host/backup compromise decrypts
+  tokens; production requires explicit `GMAIL_TOKEN_ENCRYPTION_KEY`. Legacy
+  `.env` bootstrap tokens remain plaintext; `auth:gmail` no longer writes tokens
+  into `.env`. Storage inventory, purge behavior, and local risk guidance:
+  [docs/local-data-safety.md](./docs/local-data-safety.md).
 - **Secret redaction** (`src/core/redact.ts`) strips sensitive keys and
   credential-shaped strings from structured events, run records, persisted
   errors, Studio error responses/logs, LLM/Gmail error text, and audit entries.

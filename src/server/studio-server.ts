@@ -10,7 +10,7 @@ import { createServer, type IncomingMessage, type ServerResponse, type Server } 
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { URL } from "node:url";
 import { resolve } from "node:path";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { loadConfig, type AppConfig } from "../core/config.js";
 import { redactText } from "../core/redact.js";
 import { DEFAULT_USAGE_LIMITS, UsageLedger, type UsageLimits } from "../core/usage-ledger.js";
@@ -24,6 +24,8 @@ import {
   type RateLimitRule,
   type StudioRateLimitAction,
 } from "./rate-limiter.js";
+import type { TriageStore } from "../agents/gmail-assistant/storage/types.js";
+import { disconnectLocalGmailAccount } from "../agents/gmail-assistant/local-data.js";
 import {
   createStoreEventSink,
   isValidTenantId,
@@ -212,13 +214,14 @@ export class StudioServer {
   /** Explicit OAuth redirect URI; non-loopback hosts must be https://. */
   private readonly configuredRedirectUri?: string;
   private readonly tracer: RunTracer;
-  private readonly store: SqliteTriageStore;
+  private readonly store: TriageStore;
   private readonly accountStore: GmailAccountStore;
   private readonly auditLog: AuditLog;
   private server?: Server;
   private actualPort?: number;
   private sseClients = new Set<SseClient>();
   private sseTimer?: NodeJS.Timeout;
+  private ssePolling = false;
   private schedulerTimer?: NodeJS.Timeout;
   private retentionTimer?: NodeJS.Timeout;
   /** Request-scoped audit context (WeakMap keyed by response object). */
@@ -298,9 +301,11 @@ export class StudioServer {
       filePath: resolve(this.dataDir, "runs.jsonl"),
     });
 
-    this.store = new SqliteTriageStore({
-      baseDir: this.dataDir,
-    });
+    this.store =
+      opts?.store ??
+      new SqliteTriageStore({
+        baseDir: this.dataDir,
+      });
 
     this.accountStore = new GmailAccountStore({
       baseDir: this.dataDir,
@@ -317,7 +322,7 @@ export class StudioServer {
   }
 
   async start(): Promise<{ port: number; host: string; url: string }> {
-    this.store.init();
+    await this.store.init();
     await this.tracer.loadFromFile();
 
     // Retention is on by default (30d events, 90d runs) and runs immediately
@@ -413,7 +418,7 @@ export class StudioServer {
 
     await this.awaitInFlightRuns(timeoutMs);
 
-    this.store.close();
+    await this.store.close();
     return new Promise((resolvePromise) => {
       if (this.server) {
         this.server.close(() => resolvePromise());
@@ -704,7 +709,7 @@ export class StudioServer {
       const status = parsedUrl.searchParams.get("status") || undefined;
       const search = parsedUrl.searchParams.get("search") || undefined;
 
-      const records = this.store.listRecords(tenant, {
+      const records = await this.store.listRecords(tenant, {
         limit,
         offset,
         category,
@@ -712,9 +717,7 @@ export class StudioServer {
         search,
       });
 
-      const total = this.store.countRecords
-        ? this.store.countRecords(tenant, { category, status, search })
-        : records.length;
+      const total = await this.store.countRecords(tenant, { category, status, search });
 
       this.sendJson(res, 200, { tenant, records, total, limit, offset });
       return;
@@ -723,7 +726,7 @@ export class StudioServer {
     // 5. GET /api/triage/stats
     if (method === "GET" && pathname === "/api/triage/stats") {
       const tenant = this.resolveQueryTenant(session, parsedUrl.searchParams.get("tenant"));
-      const stats = this.store.getStats(tenant);
+      const stats = await this.store.getStats(tenant);
       this.sendJson(res, 200, { tenant, stats });
       return;
     }
@@ -887,7 +890,7 @@ export class StudioServer {
     if (method === "GET" && pathname === "/api/triage/runs") {
       const tenantId = this.resolveQueryTenant(session, parsedUrl.searchParams.get("tenant"));
       const limit = parseInt(parsedUrl.searchParams.get("limit") || "50", 10);
-      const runs = this.store.listRuns ? this.store.listRuns(tenantId, limit) : [];
+      const runs = await this.store.listRuns(tenantId, limit);
       this.sendJson(res, 200, { tenant: tenantId, runs });
       return;
     }
@@ -897,7 +900,7 @@ export class StudioServer {
     if (method === "GET" && triageRunMatch) {
       const tenantId = this.resolveQueryTenant(session, parsedUrl.searchParams.get("tenant"));
       const runId = decodeURIComponent(triageRunMatch[1]!);
-      const run = this.store.getRun?.(tenantId, runId);
+      const run = await this.store.getRun(tenantId, runId);
       if (!run) {
         this.sendJson(res, 404, {
           error: `Triage run "${runId}" not found for tenant "${tenantId}"`,
@@ -913,35 +916,34 @@ export class StudioServer {
     if (method === "GET" && triageRunEventsMatch) {
       const tenantId = this.resolveQueryTenant(session, parsedUrl.searchParams.get("tenant"));
       const runId = decodeURIComponent(triageRunEventsMatch[1]!);
-      if (!this.store.listEvents) {
-        this.sendJson(res, 404, { error: "Event history is not available for this store" });
-        return;
-      }
       const includeDescendants =
         parsedUrl.searchParams.get("includeDescendants") === "true" ||
         parsedUrl.searchParams.get("includeDescendants") === "1";
       const limit = parseInt(parsedUrl.searchParams.get("limit") || "1000", 10);
-      const events = this.store.listEvents(tenantId, runId, { includeDescendants, limit });
+      const events = await this.store.listEvents(tenantId, runId, {
+        includeDescendants,
+        limit,
+      });
       this.sendJson(res, 200, { tenant: tenantId, runId, includeDescendants, events });
       return;
     }
 
     // 9c. GET /api/events/stream — SSE live tail of persisted AgentEvents
     if (method === "GET" && pathname === "/api/events/stream") {
-      this.handleEventsStream(req, res, parsedUrl, session);
+      await this.handleEventsStream(req, res, parsedUrl, session);
       return;
     }
 
     // 9d. GET /api/triage/orphans — runs stuck in "running" past the cutoff
     if (method === "GET" && pathname === "/api/triage/orphans") {
-      this.handleListOrphans(res, parsedUrl, session);
+      await this.handleListOrphans(res, parsedUrl, session);
       return;
     }
 
     // 9e. POST /api/triage/orphans/reap — mark stale running runs as failed
     if (method === "POST" && pathname === "/api/triage/orphans/reap") {
       const body = (await this.readJsonBody(req)) as unknown;
-      this.handleReapOrphans(res, body, session);
+      await this.handleReapOrphans(res, body, session);
       return;
     }
 
@@ -1201,13 +1203,13 @@ export class StudioServer {
     let eventsPruned = 0;
     let runsPruned = 0;
     let traceRunsPruned = 0;
-    const tenantIds = this.discoverTenantIds();
+    const tenantIds = await this.store.listTenantIds();
 
     if (this.eventRetentionDays > 0) {
       const cutoff = new Date(now.getTime() - this.eventRetentionDays * 86_400_000).toISOString();
       for (const tenantId of tenantIds) {
         try {
-          eventsPruned += this.store.pruneEvents(tenantId, cutoff);
+          eventsPruned += await this.store.pruneEvents(tenantId, cutoff);
         } catch {
           // Per-tenant retention failure never blocks the rest of the job.
         }
@@ -1217,7 +1219,7 @@ export class StudioServer {
       const cutoff = new Date(now.getTime() - this.runRetentionDays * 86_400_000).toISOString();
       for (const tenantId of tenantIds) {
         try {
-          runsPruned += this.store.pruneRuns(tenantId, cutoff);
+          runsPruned += await this.store.pruneRuns(tenantId, cutoff);
         } catch {
           // Per-tenant retention failure never blocks the rest of the job.
         }
@@ -1507,22 +1509,6 @@ export class StudioServer {
     res.end(JSON.stringify(data));
   }
 
-  /** Tenant directories that hold a triage.db (both known layouts). */
-  private discoverTenantIds(): string[] {
-    const candidateDirs = [this.dataDir, resolve(this.dataDir, "tenants")];
-    const tenantIds: string[] = [];
-    for (const dir of candidateDirs) {
-      if (!existsSync(dir)) continue;
-      const entries = readdirSync(dir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (entry.isDirectory() && existsSync(resolve(dir, entry.name, "triage.db"))) {
-          if (!tenantIds.includes(entry.name)) tenantIds.push(entry.name);
-        }
-      }
-    }
-    return tenantIds;
-  }
-
   private tenantDbPath(tenantId: string): string {
     const layout = resolve(this.dataDir, tenantId, "triage.db");
     return existsSync(layout) ? layout : resolve(this.dataDir, "tenants", tenantId, "triage.db");
@@ -1540,10 +1526,14 @@ export class StudioServer {
    * `started_at` predates the cutoff (their process died mid-run).
    * Read-only.
    */
-  private handleListOrphans(res: ServerResponse, parsedUrl: URL, session: StudioPrincipal): void {
+  private async handleListOrphans(
+    res: ServerResponse,
+    parsedUrl: URL,
+    session: StudioPrincipal,
+  ): Promise<void> {
     const tenantId = this.resolveQueryTenant(session, parsedUrl.searchParams.get("tenant"));
     const olderThanIso = this.olderThanIsoFromHours(parsedUrl.searchParams.get("olderThanHours"));
-    const runs = this.store.listOrphanRuns(tenantId, olderThanIso);
+    const runs = await this.store.listOrphanRuns(tenantId, olderThanIso);
     this.sendJson(res, 200, { tenant: tenantId, olderThanIso, runs });
   }
 
@@ -1551,7 +1541,11 @@ export class StudioServer {
    * Reaps orphans: marks stale `running` runs as `failed` with
    * `errorKind: "orphaned"` and returns them in their new state.
    */
-  private handleReapOrphans(res: ServerResponse, body: unknown, session: StudioPrincipal): void {
+  private async handleReapOrphans(
+    res: ServerResponse,
+    body: unknown,
+    session: StudioPrincipal,
+  ): Promise<void> {
     const opts = (body ?? {}) as { tenantId?: string; olderThanHours?: number; reason?: string };
     const tenantId = this.resolveQueryTenant(
       session,
@@ -1568,7 +1562,7 @@ export class StudioServer {
     const olderThanIso = this.olderThanIsoFromHours(
       opts.olderThanHours === undefined ? null : String(opts.olderThanHours),
     );
-    const reaped = this.store.reapOrphanRuns(tenantId, olderThanIso);
+    const reaped = await this.store.reapOrphanRuns(tenantId, olderThanIso);
     this.audit(res, "triage.orphans.reap", {
       result: "ok",
       status: 200,
@@ -1861,7 +1855,7 @@ export class StudioServer {
     this.enforceAccountRateLimit(tenantId, "approve");
     this.enforceBudgetOrThrow(session.userId);
 
-    const record = this.store.getRecord(tenantId, messageId);
+    const record = await this.store.getRecord(tenantId, messageId);
     if (!record) {
       this.sendJson(res, 404, {
         ok: false,
@@ -1941,11 +1935,7 @@ export class StudioServer {
         }
       }
 
-      if (this.store.applyRecordAction) {
-        this.store.applyRecordAction(tenantId, messageId, labelsToRemove);
-      } else {
-        this.store.updateRecordStatus(tenantId, messageId, "applied");
-      }
+      await this.store.applyRecordAction(tenantId, messageId, labelsToRemove);
 
       this.sendJson(res, 200, {
         ok: true,
@@ -1982,7 +1972,8 @@ export class StudioServer {
     const executor = new ToolExecutor(registry, {
       defaultTimeoutMs: this.config.TOOL_TIMEOUT_MS,
       mutationBudget: 1,
-      approvalHandler: () => this.store.getRecord(tenantId, messageId)?.status === "dry_run",
+      approvalHandler: async () =>
+        (await this.store.getRecord(tenantId, messageId))?.status === "dry_run",
     });
 
     const call: ToolCall = {
@@ -2021,7 +2012,8 @@ export class StudioServer {
     const executor = new ToolExecutor(registry, {
       defaultTimeoutMs: this.config.TOOL_TIMEOUT_MS,
       mutationBudget: 1,
-      approvalHandler: () => this.store.getRecord(tenantId, messageId)?.status === "dry_run",
+      approvalHandler: async () =>
+        (await this.store.getRecord(tenantId, messageId))?.status === "dry_run",
     });
 
     const call: ToolCall = {
@@ -2046,12 +2038,12 @@ export class StudioServer {
    * The stream starts at "now"; history is served by
    * `GET /api/triage/runs/:runId/events`.
    */
-  private handleEventsStream(
+  private async handleEventsStream(
     req: IncomingMessage,
     res: ServerResponse,
     parsedUrl: URL,
     session: StudioPrincipal,
-  ): void {
+  ): Promise<void> {
     const tenant = this.resolveQueryTenant(session, parsedUrl.searchParams.get("tenant"));
     const runId = parsedUrl.searchParams.get("runId") || undefined;
 
@@ -2067,7 +2059,7 @@ export class StudioServer {
       res,
       tenant,
       runId,
-      lastRowid: this.store.maxEventRowid(tenant),
+      lastRowid: await this.store.maxEventRowid(tenant),
       lastWriteAt: Date.now(),
     };
     this.sseClients.add(client);
@@ -2080,36 +2072,48 @@ export class StudioServer {
     });
 
     if (!this.sseTimer) {
-      this.sseTimer = setInterval(() => this.pollSseClients(), this.ssePollMs);
+      this.sseTimer = setInterval(() => {
+        void this.pollSseClients();
+      }, this.ssePollMs);
     }
   }
 
-  private pollSseClients(): void {
-    for (const client of this.sseClients) {
-      try {
-        if (client.res.destroyed || client.res.writableEnded) {
-          this.sseClients.delete(client);
-          continue;
-        }
-
-        const { events, nextRowid } = this.store.tailEvents(client.tenant, client.lastRowid, {
-          runId: client.runId,
-        });
-        if (events.length > 0) {
-          client.lastRowid = nextRowid;
-          client.lastWriteAt = Date.now();
-          for (const event of events) {
-            client.res.write(`event: agent-event\ndata: ${JSON.stringify(event)}\n\n`);
+  private async pollSseClients(): Promise<void> {
+    if (this.ssePolling) return;
+    this.ssePolling = true;
+    try {
+      for (const client of Array.from(this.sseClients)) {
+        try {
+          if (client.res.destroyed || client.res.writableEnded) {
+            this.sseClients.delete(client);
+            continue;
           }
-        } else if (Date.now() - client.lastWriteAt > 15_000) {
-          // Keep-alive comment so proxies don't close idle streams
-          client.res.write(": ping\n\n");
-          client.lastWriteAt = Date.now();
+
+          const { events, nextRowid } = await this.store.tailEvents(
+            client.tenant,
+            client.lastRowid,
+            {
+              runId: client.runId,
+            },
+          );
+          if (events.length > 0) {
+            client.lastRowid = nextRowid;
+            client.lastWriteAt = Date.now();
+            for (const event of events) {
+              client.res.write(`event: agent-event\ndata: ${JSON.stringify(event)}\n\n`);
+            }
+          } else if (Date.now() - client.lastWriteAt > 15_000) {
+            // Keep-alive comment so proxies don't close idle streams
+            client.res.write(": ping\n\n");
+            client.lastWriteAt = Date.now();
+          }
+        } catch {
+          // Diagnostics-only: a tail failure drops this poll cycle, never the run.
+          this.sseClients.delete(client);
         }
-      } catch {
-        // Diagnostics-only: a tail failure drops this poll cycle, never the run.
-        this.sseClients.delete(client);
       }
+    } finally {
+      this.ssePolling = false;
     }
   }
 
@@ -2193,44 +2197,31 @@ export class StudioServer {
       return;
     }
 
-    const env = this.envFallback();
-    const creds = this.accountStore.resolveCredentials(accountId, env);
-    const tokenToRevoke = creds.refreshToken || creds.accessToken;
-    let revoked = false;
-    let revokeError: string | undefined;
-    if (tokenToRevoke) {
-      try {
-        const revokeClient = new GmailClient({
-          fetchImpl: this.fetchImpl,
-          timeoutMs: this.config.TOOL_TIMEOUT_MS,
-        });
-        await revokeClient.revokeToken(tokenToRevoke);
-        revoked = true;
-      } catch (err) {
-        revokeError = redactText(err instanceof Error ? err.message : String(err));
-      }
-    }
+    const result = await disconnectLocalGmailAccount({
+      accountId,
+      dataDir: this.dataDir,
+      accountStore: this.accountStore,
+      store: this.store,
+      env: this.envFallback(),
+      fetchImpl: this.fetchImpl,
+      timeoutMs: this.config.TOOL_TIMEOUT_MS,
+    });
 
-    const removed = this.accountStore.removeAccount(accountId);
-
-    try {
-      await this.store.dropTenant?.(accountId);
-    } catch (err) {
-      const purgeError = redactText(err instanceof Error ? err.message : String(err));
+    if (result.purgeError) {
       this.audit(res, "gmail_account.disconnect", {
         actor: session.userId,
         tenantId: accountId,
         accountId,
-        revoked,
-        removed,
-        purgeError,
+        revoked: result.revoked,
+        removed: result.removed,
+        purgeError: result.purgeError,
         result: "error",
       });
       this.sendJson(res, 500, {
         ok: false,
-        removed,
-        revoked,
-        error: `Failed to purge tenant data for "${accountId}": ${purgeError}`,
+        removed: result.removed,
+        revoked: result.revoked,
+        error: `Failed to purge tenant data for "${accountId}": ${result.purgeError}`,
       });
       return;
     }
@@ -2247,30 +2238,26 @@ export class StudioServer {
       }
     }
 
-    const envFallbackRemains = Boolean(
-      (env.GMAIL_REFRESH_TOKEN && creds.refreshToken === env.GMAIL_REFRESH_TOKEN) ||
-      (env.GMAIL_ACCESS_TOKEN && creds.accessToken === env.GMAIL_ACCESS_TOKEN),
-    );
     const auditEntry = this.audit(res, "gmail_account.disconnect", {
       actor: session.userId,
       tenantId: accountId,
       accountId,
-      revoked,
-      ...(revokeError ? { revokeError } : {}),
-      removed,
+      revoked: result.revoked,
+      ...(result.revokeError ? { revokeError: result.revokeError } : {}),
+      removed: result.removed,
       purged: true,
-      envFallbackRemains,
+      envFallbackRemains: result.envFallbackRemains,
       result: "ok",
     });
 
     const activeAccountId = this.resolveBodyTenant(session, null);
     this.sendJson(res, 200, {
-      ok: removed || revoked,
-      removed,
-      revoked,
-      ...(revokeError ? { revokeError } : {}),
+      ok: result.removed || result.revoked,
+      removed: result.removed,
+      revoked: result.revoked,
+      ...(result.revokeError ? { revokeError: result.revokeError } : {}),
       purged: true,
-      envFallbackRemains,
+      envFallbackRemains: result.envFallbackRemains,
       activeAccountId,
       auditTs: auditEntry.ts,
     });
@@ -2363,14 +2350,17 @@ export class StudioServer {
         await this.ensureAccountProfile(acc.id);
       }
     }
-    return this.accountStore
+    const accounts = this.accountStore
       .listAccounts(env)
-      .filter((acc) => this.canAccessTenant(session, acc.id))
-      .map((acc) => ({
+      .filter((acc) => this.canAccessTenant(session, acc.id));
+    const summaries = await Promise.all(
+      accounts.map(async (acc) => ({
         ...acc,
         dbPath: this.tenantDbPath(acc.id),
-        recordCount: this.store.getStats(acc.id).totalRecorded,
-      }));
+        recordCount: (await this.store.getStats(acc.id)).totalRecorded,
+      })),
+    );
+    return summaries;
   }
 
   private async handleGoogleOAuthCallback(
@@ -2513,8 +2503,8 @@ export class StudioServer {
       },
       true,
     );
-    // Ensure SQLite DB is initialized for this account
-    this.store.getStats(saved.id);
+    // Ensure tenant storage is initialized for this account
+    await this.store.getStats(saved.id);
 
     this.audit(res, "gmail_account.connect", {
       actor: pending.userId ?? "anonymous",

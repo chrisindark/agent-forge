@@ -123,11 +123,11 @@ async function main(): Promise<void> {
   const store = new SqliteTriageStore({
     baseDir: dataDir,
   });
-  store.init();
+  await store.init();
 
   if (opts.list || (!opts.runId && !opts.messageId)) {
     console.log(`\n=== Recent Triage Runs for Account "${accountDisplay}" ===\n`);
-    const runs = store.listRuns ? store.listRuns(tenantId, 10) : [];
+    const runs = await store.listRuns(tenantId, 10);
     if (runs.length === 0) {
       console.log("  (No runs recorded yet in SQLite)");
     } else {
@@ -144,9 +144,7 @@ async function main(): Promise<void> {
       }
     }
 
-    const appliedRecords = store.listRecords
-      ? store.listRecords(tenantId, { status: "applied", limit: 10 })
-      : [];
+    const appliedRecords = await store.listRecords(tenantId, { status: "applied", limit: 10 });
     console.log(`=== Recent Applied Messages (Rollable) ===\n`);
     if (appliedRecords.length === 0) {
       console.log("  (No applied messages currently recorded)");
@@ -164,7 +162,7 @@ async function main(): Promise<void> {
 
     if (!opts.runId && !opts.messageId) {
       console.log("Tip: Specify --run=<runId> or --message=<id> to execute a rollback.\n");
-      store.close();
+      await store.close();
       return;
     }
   }
@@ -206,7 +204,7 @@ async function main(): Promise<void> {
     }
   }
 
-  store.close();
+  await store.close();
 }
 
 main().catch((err) => {

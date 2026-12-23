@@ -7,6 +7,7 @@ import { StudioServer } from "../src/server/studio-server.js";
 import { loadConfig } from "../src/core/config.js";
 import { EventPublisher } from "../src/core/tracing/events.js";
 import { SqliteTriageStore } from "../src/agents/gmail-assistant/storage/sqlite-store.js";
+import { MemoryTriageStore } from "../src/agents/gmail-assistant/storage/memory-store.js";
 import { GmailAccountStore } from "../src/tools/gmail/account-store.js";
 
 describe("Milestone 6 (M6) — Studio Server & Control Plane", () => {
@@ -1292,7 +1293,7 @@ describe("Studio approval executes through the ToolExecutor", () => {
     expect(modifyCalls[0]!.body.addLabelIds).toEqual(["Label_ai_important"]);
     expect(modifyCalls[0]!.body.removeLabelIds).toEqual(["INBOX"]);
 
-    expect(seedStore.getRecord("personal", "approve-ok")?.status).toBe("applied");
+    expect((await seedStore.getRecord("personal", "approve-ok"))?.status).toBe("applied");
   });
 
   it("does not archive when the recorded action has no INBOX removal (archive opt-in)", async () => {
@@ -1311,7 +1312,7 @@ describe("Studio approval executes through the ToolExecutor", () => {
     expect(modifyCalls).toHaveLength(1);
     expect(modifyCalls[0]!.body.addLabelIds).toEqual(["Label_ai_important"]);
     expect(modifyCalls[0]!.body.removeLabelIds).toEqual([]);
-    expect(seedStore.getRecord("personal", "approve-no-archive")?.status).toBe("applied");
+    expect((await seedStore.getRecord("personal", "approve-no-archive"))?.status).toBe("applied");
   });
 
   it("applies a recorded UNREAD removal", async () => {
@@ -1348,7 +1349,7 @@ describe("Studio approval executes through the ToolExecutor", () => {
     expect(modifyCalls).toHaveLength(1);
     expect(modifyCalls[0]!.body.addLabelIds).toEqual(["Label_ai_new_topic"]);
     expect(modifyCalls[0]!.body.removeLabelIds).toEqual([]);
-    expect(seedStore.getRecord("personal", "approve-create-label")?.status).toBe("applied");
+    expect((await seedStore.getRecord("personal", "approve-create-label"))?.status).toBe("applied");
   });
 
   it("surfaces tool errors and leaves the record pending when Gmail fails", async () => {
@@ -1365,7 +1366,7 @@ describe("Studio approval executes through the ToolExecutor", () => {
     expect(data.ok).toBe(false);
     expect(data.code).toBe("tool_error");
     expect(String(data.error)).toContain("Backend Error");
-    expect(seedStore.getRecord("personal", "approve-fail")?.status).toBe("dry_run");
+    expect((await seedStore.getRecord("personal", "approve-fail"))?.status).toBe("dry_run");
 
     failModify = false;
   });
@@ -2004,7 +2005,7 @@ describe("Studio session tenant binding & authorization (P0.2)", () => {
       ).status,
     ).toBe(403);
     expect(modifyCalls.length).toBe(before);
-    expect(seedStore.getRecord("tenant-b", "msg-b1")?.status).toBe("dry_run");
+    expect((await seedStore.getRecord("tenant-b", "msg-b1"))?.status).toBe("dry_run");
 
     expect(
       (
@@ -2122,6 +2123,98 @@ describe("Studio session tenant binding & authorization (P0.2)", () => {
       addLabelIds: ["Label_ai_important"],
       removeLabelIds: ["INBOX"],
     });
-    expect(seedStore.getRecord("tenant-b", "msg-b2")?.status).toBe("applied");
+    expect((await seedStore.getRecord("tenant-b", "msg-b2"))?.status).toBe("applied");
+  });
+});
+
+describe("Studio L7 store boundary (injected TriageStore)", () => {
+  it("runs against an injected MemoryTriageStore without SQLite, including retention", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "agent-forge-studio-memory-store-"));
+    const store = new MemoryTriageStore();
+    await store.init();
+    const now = new Date().toISOString();
+    await store.recordBatch([
+      {
+        tenantId: "personal",
+        messageId: "mem-msg-1",
+        threadId: "mem-t1",
+        subject: "Injected store test",
+        sender: "test@example.com",
+        category: "work",
+        importance: "normal",
+        urgency: "none",
+        actionRequired: false,
+        confidence: 0.9,
+        labelsApplied: [],
+        labelsRemoved: [],
+        retainedInInbox: true,
+        status: "dry_run",
+        processedAt: now,
+      },
+    ]);
+    await store.recordRun({
+      runId: "mem-run",
+      tenantId: "personal",
+      command: "cleanupInbox",
+      dryRun: true,
+      allowArchiving: false,
+      totalScanned: 1,
+      totalProcessed: 1,
+      totalSkipped: 0,
+      status: "completed",
+      startedAt: now,
+    });
+    const oldEvent = {
+      eventId: "mem-old:0",
+      runId: "mem-old",
+      seq: 0,
+      ts: "2020-01-01T00:00:00.000Z",
+      level: "info" as const,
+      source: "gmail" as const,
+      type: "run.started",
+      tenantId: "personal",
+      data: {},
+    };
+    const freshEvent = {
+      ...oldEvent,
+      eventId: "mem-fresh:0",
+      runId: "mem-fresh",
+      ts: now,
+    };
+    await store.appendEvents("personal", [oldEvent, freshEvent]);
+
+    const server = new StudioServer({
+      port: 0,
+      config: loadConfig({ GATEWAY_URL: "http://localhost:8000" }),
+      dataDir,
+      store,
+      retentionIntervalMs: 0,
+    });
+    const url = (await server.start()).url;
+    try {
+      // Default retention job used store.listTenantIds()/pruneEvents() directly.
+      const oldEvents = (await (
+        await fetch(`${url}/api/triage/runs/mem-old/events`)
+      ).json()) as any;
+      expect(oldEvents.events).toEqual([]);
+      const freshEvents = (await (
+        await fetch(`${url}/api/triage/runs/mem-fresh/events`)
+      ).json()) as any;
+      expect(freshEvents.events).toHaveLength(1);
+
+      const records = (await (await fetch(`${url}/api/triage/records`)).json()) as any;
+      expect(records.tenant).toBe("personal");
+      expect(records.records.map((r: any) => r.messageId)).toEqual(["mem-msg-1"]);
+      expect(records.total).toBe(1);
+
+      const runs = (await (await fetch(`${url}/api/triage/runs`)).json()) as any;
+      expect(runs.runs.map((r: any) => r.runId)).toEqual(["mem-run"]);
+
+      const stats = (await (await fetch(`${url}/api/triage/stats`)).json()) as any;
+      expect(stats.stats.totalRecorded).toBe(1);
+    } finally {
+      await server.stop();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });

@@ -96,21 +96,27 @@ Goal: one user can safely triage real Gmail locally with clear manual controls.
 
 - [ ] **L4 Model eval gate**
   - [x] Eval harness ready for local/HF model runs (`npm run eval:trajectories` deterministic; `npm run eval -- --json --out=...` live classification report). Runbook: `docs/evals/README.md`.
-  - [ ] Run live classification eval on local `qwen2.5:3b` and chosen HF 3B endpoint; record baseline reports.
-  - [ ] Lock prompt/schema on regressions (safety/injection must stay green).
+  - [x] Locks + baseline regression gate implemented (`src/evals/gate.ts`): prompt/schema hash lock, fixture hash lock, safety conformance = 100%, prompt-injection defense = 100%, pass-rate floor/regression checks, `--baseline=`, `--write-baseline=`, `--accept-lock-change`; unit-tested in `tests/evals.test.ts`.
+  - [x] Ran live local `qwen2.5:3b` eval (Ollama, 18 fixtures, 2026-12-23): gate **FAILED** — pass rate 33.3% (6/18), category 77.8%, safety 100%, injection defense 50%, 45.3s, 5811 tokens. No baseline recorded (see `docs/evals/baselines/README.md`).
+  - [x] Ran live local `qwen3:8b` candidate eval (Ollama, 18 fixtures, 2026-12-23): safety 100% + injection defense 100%, category/urgency/action 94.4%, but pass rate 50.0% (9/18; importance `normal` vs `low` calibration and category/action edges); no baseline recorded.
+  - [ ] Calibrate prompt/guidelines (without weakening safety/injection invariants), evaluate a passing model (`qwen3:8b` local or chosen HF 3B endpoint), record passing baseline report(s), and lock prompt/schema on regressions.
 
-- [ ] **L5 Gmail scope minimization**
-  - [ ] Keep only scopes needed for triage/label/approve/undo; document each scope.
+- [x] **L5 Gmail scope minimization**
+  - [x] Keep only scopes needed for triage/label/approve/undo; document each scope.
+  - Implementation: profile `modify` requests only `https://www.googleapis.com/auth/gmail.modify` (read + labels + archive/INBOX + read/unread, covering approve and undo/rollback); beta profile `readonly` requests only `https://www.googleapis.com/auth/gmail.readonly` (mutating tools removed / non-dry-run paths rejected); redundant `gmail.labels` removed; no send/delete/settings/contacts/userinfo scopes. Justifications in `src/tools/gmail/oauth-scopes.ts` (`GMAIL_OAUTH_SCOPE_REASONS`) and `docs/oauth-setup.md` §3; minimal-scope + doc-coverage assertions in `tests/p05-oauth.test.ts`.
 
-- [ ] **L6 Local data safety**
-  - [ ] Keep secrets out of logs/events; document local-only token-storage risk.
-  - [ ] Add disconnect/purge-local-data path.
+- [x] **L6 Local data safety**
+  - [x] Keep secrets out of logs/events; document local-only token-storage risk.
+  - [x] Add disconnect/purge-local-data path.
+  - Implementation: `docs/local-data-safety.md` documents the local storage inventory, local-only key-file/token-storage risk, redaction coverage, purge behavior, and full-wipe steps; `auth:gmail` no longer auto-writes tokens to `.env` (warns on legacy env tokens); shared `disconnectLocalGmailAccount` (`src/agents/gmail-assistant/local-data.ts`) powers Studio account-remove and new CLI `auth:gmail --disconnect=<id|email>` (revoke best-effort, delete encrypted store entry, purge tenant DB records/runs/events/checkpoints, report `envFallbackRemains`, audit redacted). Global redacted `runs.jsonl`/`audit.jsonl`/`usage.json` remain non-tenant-purged and are documented for full wipe; local filesystem/backup risk remains an operator responsibility (KMS/OS keychain is a follow-up).
 
-- [ ] **L7 Storage interface parity**
-  - [ ] Keep `TriageStore` boundary clean for Postgres replacement.
+- [x] **L7 Storage interface parity**
+  - [x] Keep `TriageStore` boundary clean for Postgres replacement.
+  - Implementation: `TriageStore` (`src/agents/gmail-assistant/storage/types.ts`) is now a complete async-only contract (init/close, records/checkpoints/runs, events/list/tail/maxRowid/prune, orphan list/reap, `dropTenant`, `listTenantIds`) with no optional methods or `T | Promise<T>` unions; `SqliteTriageStore` and `MemoryTriageStore` both implement the full contract and share parity tests (tail cursors, event pruning, orphan reaping, tenant drop/list). Studio accepts an injected `StudioServerOptions.store` (depends only on `TriageStore`), awaits every store call (including the async SSE tail poller), and retention enumerates tenants via `store.listTenantIds()`; CLI scripts/rollback/cleanup/local-data remove optional-capability branches and await store methods. SQLite-specific schema migration stays SQLite-only; Postgres store + SQL migrations are L8.
 
-- [ ] **L8 Dockerized Postgres test**
-  - [ ] Add Postgres-backed store implementation + migration + integration tests proving parity with SQLite.
+- [x] **L8 Dockerized Postgres test**
+  - [x] Add Postgres-backed store implementation + migration + integration tests proving parity with SQLite.
+  - Implementation: `PostgresTriageStore` (`src/agents/gmail-assistant/storage/postgres-store.ts`, `pg` driver, injected `Pool` or connection string) implements the full async `TriageStore` contract; embedded idempotent migrations with advisory-lock tracking (`postgres-migrations.ts`, `0001_triage_store` tables/indexes matching SQLite semantics, `event_seq BIGSERIAL` tail cursor); shared tenant-id validation (`storage/tenant.ts`). `tests/postgres-store.test.ts` (skipped unless `POSTGRES_TEST_URL`, `npm run test:postgres`) proves migration idempotency and runs one deterministic scenario against both Postgres and SQLite asserting identical results across records/dedupe/filters/pagination, checkpoints, runs/status, events/tree/tail/prune, orphans/reap, retention, tenant listing/purge, invalid-tenant rejection. CI job `postgres-integration` runs it against a Dockerized `postgres:16-alpine` service container; locally ran green against Docker Postgres 16. Runbook: `docs/postgres-store.md`. Supabase RLS/Auth/service-role wiring remains Phase 2.
 
 - [ ] **L9 Supabase-ready auth boundary (design, then implement)** — boundary shipped (`StudioPrincipal` / `StudioAuthenticator` + per-route tenant checks); Supabase Auth/JWT resolver implementation remains Phase 2.
   - [x] Define user/session -> tenant mapping; no client-supplied tenant trusted.

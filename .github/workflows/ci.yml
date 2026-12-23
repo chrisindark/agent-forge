@@ -113,6 +113,39 @@ jobs:
               });
             }
 
+  postgres-integration:
+    name: Postgres Store Integration (Docker service)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: agent_forge
+          POSTGRES_PASSWORD: agent_forge
+          POSTGRES_DB: agent_forge_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agent_forge -d agent_forge_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - name: Run Postgres store migration + parity tests
+        env:
+          POSTGRES_TEST_URL: postgres://agent_forge:agent_forge@localhost:5432/agent_forge_test
+        run: npm run test:postgres
+
   secret-scan:
     name: Secret Scanning
     runs-on: ubuntu-latest

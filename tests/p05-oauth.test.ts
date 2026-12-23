@@ -1,6 +1,6 @@
 import { describe, it, expect, afterAll, afterEach } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -15,6 +15,7 @@ import {
 import {
   GMAIL_OAUTH_SCOPE_MODIFY,
   GMAIL_OAUTH_SCOPE_READONLY,
+  GMAIL_OAUTH_SCOPE_REASONS,
   resolveGmailOAuthScopes,
 } from "../src/tools/gmail/oauth-scopes.js";
 import { StudioServer } from "../src/server/studio-server.js";
@@ -184,6 +185,28 @@ describe("P0.5 OAuth primitives (redirects, PKCE, client modes, scopes)", () => 
 
     expect(resolveGmailOAuthScopes("modify")).toEqual([GMAIL_OAUTH_SCOPE_MODIFY]);
     expect(resolveGmailOAuthScopes("readonly")).toEqual([GMAIL_OAUTH_SCOPE_READONLY]);
+  });
+
+  it("requests only triage-needed scopes and documents every scope (L5)", () => {
+    const modifyScopes = resolveGmailOAuthScopes("modify");
+    const readonlyScopes = resolveGmailOAuthScopes("readonly");
+    expect(modifyScopes).toEqual([GMAIL_OAUTH_SCOPE_MODIFY]);
+    expect(readonlyScopes).toEqual([GMAIL_OAUTH_SCOPE_READONLY]);
+
+    const doc = readFileSync(new URL("../docs/oauth-setup.md", import.meta.url), "utf8");
+    expect(doc).toMatch(/why it is required/i);
+    expect(doc).toMatch(/approve and undo/i);
+    expect(doc).not.toMatch(/gmail\.labels.*requested/i);
+
+    const allScopes = [...new Set([...modifyScopes, ...readonlyScopes])];
+    expect(allScopes).toHaveLength(2);
+    for (const scope of allScopes) {
+      expect(GMAIL_OAUTH_SCOPE_REASONS[scope]).toMatch(/\S+/);
+      expect(doc).toContain(scope);
+      expect(scope).not.toMatch(
+        /gmail\.labels|gmail\.send|gmail\.compose|gmail\.insert|gmail\.settings|mail\.google\.com|userinfo|contacts/,
+      );
+    }
   });
 });
 

@@ -84,11 +84,13 @@ Never bake secrets into images.
 | --- | --- | --- |
 | Run records | `data/runs.jsonl` (configurable via `RunTracer` options) | Append-only JSONL; one line per run. |
 | Triage state | `data/tenants/<tenantId>/triage.db` | SQLite: processed messages, checkpoints, `triage_runs`, `run_events`. |
-| Gmail credentials | `data/` account store | OAuth refresh tokens in plaintext JSON — protect the volume. |
+| Gmail credentials | `data/gmail-accounts.json` (+ `data/.gmail-token.key` in local dev) | OAuth tokens encrypted with AES-256-GCM (`enc:v1:`), 0600; production requires explicit `GMAIL_TOKEN_ENCRYPTION_KEY` (secret manager/KMS). Local key beside ciphertext is a local-only risk — see [local-data-safety.md](./local-data-safety.md). |
 | Daemon lock | `<tenant>/daemon.lock` | Enforces one running daemon per tenant. |
 
-Back up the SQLite files and the account store together; deleting `data/`
-forces re-triage of already-processed mail and re-consent for Gmail accounts.
+Back up the SQLite files and the account store (and key file if local dev) together; deleting `data/`
+forces re-triage of already-processed mail and re-consent for Gmail accounts. Use Studio
+account-remove or `npm run auth:gmail -- --disconnect=<id|email>` to revoke tokens and purge a tenant;
+see [local-data-safety.md](./local-data-safety.md) for the full wipe and local token-storage risk.
 
 ## Known ops pitfalls (from M1)
 

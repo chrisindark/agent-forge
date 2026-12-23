@@ -163,22 +163,20 @@ export async function runInboxCleanup(
     sinks: runOpts?.onAgentEvent ? [runOpts.onAgentEvent] : [],
   });
 
-  if (store.recordRun) {
-    await store.recordRun({
-      runId,
-      tenantId,
-      command: "cleanupInbox",
-      query,
-      dryRun,
-      allowArchiving: effectivePolicyOptions.allowArchiving ?? false,
-      totalScanned: 0,
-      totalProcessed: 0,
-      totalSkipped: 0,
-      status: "running",
-      startedAt: new Date(startedAt).toISOString(),
-      parentRunId: runOpts?.parentRunId,
-    });
-  }
+  await store.recordRun({
+    runId,
+    tenantId,
+    command: "cleanupInbox",
+    query,
+    dryRun,
+    allowArchiving: effectivePolicyOptions.allowArchiving ?? false,
+    totalScanned: 0,
+    totalProcessed: 0,
+    totalSkipped: 0,
+    status: "running",
+    startedAt: new Date(startedAt).toISOString(),
+    parentRunId: runOpts?.parentRunId,
+  });
 
   // 1. Resolve starting checkpoint
   let pageToken: string | undefined = opts?.pageToken;
@@ -442,27 +440,25 @@ export async function runInboxCleanup(
       const errorMsg = redactText(
         classRes?.error || "Model classification failed during cleanup batch",
       );
-      if (store.recordRun) {
-        await store.recordRun({
-          runId,
-          tenantId,
-          command: "cleanupInbox",
-          query,
-          dryRun,
-          allowArchiving: effectivePolicyOptions.allowArchiving ?? false,
-          totalScanned,
-          totalProcessed,
-          totalSkipped,
-          status: "failed",
-          error: errorMsg,
-          errorKind: isRetryableRateLimitError(classRes?.error) ? "rate_limit" : undefined,
-          startedAt: new Date(startedAt).toISOString(),
-          finishedAt: new Date().toISOString(),
-          durationMs: Date.now() - startedAt,
-          parentRunId: runOpts?.parentRunId,
-          totalTokens: cumulativeUsage.total_tokens,
-        });
-      }
+      await store.recordRun({
+        runId,
+        tenantId,
+        command: "cleanupInbox",
+        query,
+        dryRun,
+        allowArchiving: effectivePolicyOptions.allowArchiving ?? false,
+        totalScanned,
+        totalProcessed,
+        totalSkipped,
+        status: "failed",
+        error: errorMsg,
+        errorKind: isRetryableRateLimitError(classRes?.error) ? "rate_limit" : undefined,
+        startedAt: new Date(startedAt).toISOString(),
+        finishedAt: new Date().toISOString(),
+        durationMs: Date.now() - startedAt,
+        parentRunId: runOpts?.parentRunId,
+        totalTokens: cumulativeUsage.total_tokens,
+      });
       publisher.error("run.finished", {
         ok: false,
         dryRun,
@@ -723,26 +719,24 @@ export async function runInboxCleanup(
       : undefined;
   const failureError = fatalAuthError ?? mutationBlockedError ?? budgetStopError;
 
-  if (store.recordRun) {
-    await store.recordRun({
-      runId,
-      tenantId,
-      command: "cleanupInbox",
-      query,
-      dryRun,
-      allowArchiving: effectivePolicyOptions.allowArchiving ?? false,
-      totalScanned,
-      totalProcessed,
-      totalSkipped,
-      status: failureError ? "failed" : "completed",
-      error: failureError,
-      startedAt: new Date(startedAt).toISOString(),
-      finishedAt: new Date().toISOString(),
-      durationMs: Date.now() - startedAt,
-      parentRunId: runOpts?.parentRunId,
-      totalTokens: cumulativeUsage.total_tokens,
-    });
-  }
+  await store.recordRun({
+    runId,
+    tenantId,
+    command: "cleanupInbox",
+    query,
+    dryRun,
+    allowArchiving: effectivePolicyOptions.allowArchiving ?? false,
+    totalScanned,
+    totalProcessed,
+    totalSkipped,
+    status: failureError ? "failed" : "completed",
+    error: failureError,
+    startedAt: new Date(startedAt).toISOString(),
+    finishedAt: new Date().toISOString(),
+    durationMs: Date.now() - startedAt,
+    parentRunId: runOpts?.parentRunId,
+    totalTokens: cumulativeUsage.total_tokens,
+  });
 
   if (failureError) {
     publisher.error("run.finished", {

@@ -592,11 +592,11 @@ describe("P0.4 Studio rate limits, budgets, retention, and audit", () => {
     try {
       // Default retention (30d events / 90d runs) pruned old data at startup.
       const store = new SqliteTriageStore({ baseDir: dir });
-      expect(store.listEvents?.("work", "old-ev")).toEqual([]);
-      expect(store.listEvents?.("work", "fresh-ev")).toHaveLength(1);
-      expect(store.getRun?.("work", "old-run")).toBeUndefined();
-      expect(store.getRun?.("work", "fresh-run")).toBeDefined();
-      store.close();
+      expect(await store.listEvents("work", "old-ev")).toEqual([]);
+      expect(await store.listEvents("work", "fresh-ev")).toHaveLength(1);
+      expect(await store.getRun("work", "old-run")).toBeUndefined();
+      expect(await store.getRun("work", "fresh-run")).toBeDefined();
+      await store.close();
       const traceRaw = readFileSync(join(dir, "runs.jsonl"), "utf8");
       expect(traceRaw).not.toContain("old-trace");
       expect(traceRaw).toContain("fresh-trace");

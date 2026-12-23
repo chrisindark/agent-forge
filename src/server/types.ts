@@ -7,6 +7,7 @@ import type { CleanupRunReport } from "../agents/gmail-assistant/cleanup-runner.
 import type { GmailAccountSummary } from "../tools/gmail/account-store.js";
 import type { UsageAmounts, UsageLimits, UsageViolation } from "../core/usage-ledger.js";
 import type { RateLimitRule, StudioRateLimitAction } from "./rate-limiter.js";
+import type { TriageStore } from "../agents/gmail-assistant/storage/types.js";
 
 /**
  * Authenticated caller identity for Studio.
@@ -42,6 +43,12 @@ export interface StudioServerOptions {
   fetchImpl?: typeof fetch;
   /** Poll interval (ms) for the SSE event stream tail of `run_events`. */
   ssePollMs?: number;
+  /**
+   * Inject the TriageStore implementation (defaults to local per-tenant
+   * `SqliteTriageStore`). Hosted/Postgres stores implement the same async
+   * `TriageStore` contract.
+   */
+  store?: TriageStore;
   /**
    * Retention for persisted events (`run_events`): events older than this many
    * days are pruned from every discovered tenant DB on startup and by the

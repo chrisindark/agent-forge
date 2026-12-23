@@ -9,6 +9,9 @@ Use this as the map for the docs set.
 - [../CONFIGURATION.md](../CONFIGURATION.md) — env vars and defaults
 - [../ARCHITECTURE.md](../ARCHITECTURE.md) — system shape
 - [manual-triage-e2e.md](./manual-triage-e2e.md) — local Gmail triage flow
+- [local-data-safety.md](./local-data-safety.md) — local storage risks, secret redaction, disconnect/purge
+- [oauth-setup.md](./oauth-setup.md) — Gmail OAuth scopes, redirects, verification checklist
+- [postgres-store.md](./postgres-store.md) — Postgres TriageStore + Dockerized parity tests (L8)
 - [evals/README.md](./evals/README.md) — model eval runbook
 
 ## Reference

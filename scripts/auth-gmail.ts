@@ -9,13 +9,15 @@
  *   npm run auth:gmail -- --account=work --label="Work Gmail"
  *   npm run auth:gmail -- --list
  *   npm run auth:gmail -- --use=work
+ *   npm run auth:gmail -- --disconnect=work
  */
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { URL } from "node:url";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import dotenv from "dotenv";
 import { resolve } from "node:path";
+import { AuditLog } from "../src/core/tracing/audit-log.js";
+import { disconnectLocalGmailAccount } from "../src/agents/gmail-assistant/local-data.js";
 import { GmailClient } from "../src/tools/gmail/gmail-client.js";
 import {
   buildGmailAuthUrl,
@@ -42,6 +44,7 @@ interface AuthCliOptions {
   accountId?: string;
   label?: string;
   useAccount?: string;
+  disconnectAccount?: string;
   list: boolean;
   help: boolean;
 }
@@ -59,6 +62,8 @@ function parseArgs(args: string[]): AuthCliOptions {
       opts.label = arg.slice("--label=".length).trim();
     } else if (arg.startsWith("--use=")) {
       opts.useAccount = arg.slice("--use=".length).trim();
+    } else if (arg.startsWith("--disconnect=")) {
+      opts.disconnectAccount = arg.slice("--disconnect=".length).trim();
     }
   }
   return opts;
@@ -81,6 +86,10 @@ Options:
   --label=<name>     Display label shown in Studio (e.g. "Work Gmail")
   --list             List all connected Gmail accounts
   --use=<id|email>   Switch the active default Gmail account
+  --disconnect=<id|email>
+                     Revoke the OAuth grant (best-effort), delete stored
+                     credentials, purge the tenant SQLite DB (records, runs,
+                     events, checkpoints), and write an audit entry
   --help, -h         Show this help message
 `);
   process.exit(0);
@@ -106,6 +115,47 @@ if (opts.useAccount) {
   console.log(
     `✅ Active Gmail account switched to: ${selected.emailAddress ?? selected.id} (id: "${selected.id}")`,
   );
+  process.exit(0);
+}
+
+if (opts.disconnectAccount) {
+  const raw = opts.disconnectAccount;
+  const accounts = accountStore.listAccounts();
+  const match = accounts.find(
+    (a) =>
+      a.id.toLowerCase() === raw.toLowerCase() ||
+      (a.emailAddress && a.emailAddress.toLowerCase() === raw.toLowerCase()),
+  );
+  if (!match) {
+    console.error(`❌ No Gmail account found for "${raw}". Use --list to see connected accounts.`);
+    process.exit(1);
+  }
+  const auditLog = new AuditLog(resolve(dataDir, "audit.jsonl"));
+  const result = await disconnectLocalGmailAccount({
+    accountId: match.id,
+    dataDir,
+    accountStore,
+    actor: "cli",
+    reason: "cli_disconnect",
+    auditLog,
+  });
+  console.log(`\n🗑 Disconnecting Gmail account "${result.accountId}"...`);
+  console.log(`  Credentials removed from store: ${result.removed ? "yes" : "no"}`);
+  console.log(
+    `  OAuth grant revoked:            ${result.revoked ? "yes" : result.revokeError ? `failed (${result.revokeError})` : "no token to revoke"}`,
+  );
+  console.log(
+    `  Tenant data purged:             ${result.purged ? "yes (records, runs, events, checkpoints)" : `failed (${result.purgeError ?? "unknown"})`}`,
+  );
+  console.log(`  Audit log:                      ${auditLog.filePath}`);
+  if (result.envFallbackRemains) {
+    console.warn(
+      "⚠️ Legacy GMAIL_REFRESH_TOKEN / GMAIL_ACCESS_TOKEN values still exist in .env/env; remove them manually (env fallback is not deletable from here).",
+    );
+  }
+  if (result.purgeError) {
+    process.exit(1);
+  }
   process.exit(0);
 }
 
@@ -281,36 +331,14 @@ const server = createServer(async (req, res) => {
       console.log(
         `✅ Connected Gmail account: ${saved.emailAddress ?? "(unknown)"} (id: "${saved.id}")`,
       );
-      console.log(`💾 Saved credentials to ${accountStore.filePath}`);
-
-      // Sync .env only for the primary "personal" account or if .env has no refresh token yet
-      const envPath = resolve(import.meta.dirname, "../.env");
-      if (
-        existsSync(envPath) &&
-        tokenData.refresh_token &&
-        (saved.id === "personal" || !process.env.GMAIL_REFRESH_TOKEN)
-      ) {
-        let envContent = readFileSync(envPath, "utf8");
-        if (envContent.includes("GMAIL_REFRESH_TOKEN=")) {
-          envContent = envContent.replace(
-            /GMAIL_REFRESH_TOKEN=.*$/m,
-            `GMAIL_REFRESH_TOKEN=${tokenData.refresh_token}`,
-          );
-        } else {
-          envContent += `\nGMAIL_REFRESH_TOKEN=${tokenData.refresh_token}`;
-        }
-        if (tokenData.access_token) {
-          if (envContent.includes("GMAIL_ACCESS_TOKEN=")) {
-            envContent = envContent.replace(
-              /GMAIL_ACCESS_TOKEN=.*$/m,
-              `GMAIL_ACCESS_TOKEN=${tokenData.access_token}`,
-            );
-          } else {
-            envContent += `\nGMAIL_ACCESS_TOKEN=${tokenData.access_token}`;
-          }
-        }
-        writeFileSync(envPath, envContent, "utf8");
-        console.log("💾 Synced primary tokens in .env!");
+      console.log(`💾 Saved encrypted credentials to ${accountStore.filePath}`);
+      console.log(
+        "   Tokens are encrypted at rest (see docs/local-data-safety.md). Legacy GMAIL_REFRESH_TOKEN/GMAIL_ACCESS_TOKEN in .env are no longer written automatically.",
+      );
+      if (process.env.GMAIL_REFRESH_TOKEN || process.env.GMAIL_ACCESS_TOKEN) {
+        console.warn(
+          "⚠️ Legacy GMAIL_REFRESH_TOKEN/GMAIL_ACCESS_TOKEN are still set in .env/env; remove them to avoid plaintext token copies and duplicate env-fallback credentials.",
+        );
       }
 
       server.close();
@@ -320,7 +348,8 @@ const server = createServer(async (req, res) => {
       res.end("Page Not Found");
     }
   } catch (err) {
-    console.error("❌ Unexpected error:", err);
+    const message = redactText(err instanceof Error ? err.message : String(err));
+    console.error("❌ Unexpected error:", message);
     res.writeHead(500, { "Content-Type": "text/plain" });
     res.end("Internal server error.");
     server.close();

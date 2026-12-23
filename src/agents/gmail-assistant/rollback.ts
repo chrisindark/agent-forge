@@ -99,10 +99,8 @@ export async function rollbackEmail(
       }
     }
 
-    // Update record status in SQLite
-    if (store.updateRecordStatus) {
-      await store.updateRecordStatus(tenantId, messageId, "rolled_back");
-    }
+    // Update record status in the store
+    await store.updateRecordStatus(tenantId, messageId, "rolled_back");
 
     return {
       messageId,
@@ -114,9 +112,7 @@ export async function rollbackEmail(
     const errMsg = err instanceof Error ? err.message : String(err);
     // Keep the record rollback-eligible after a failed attempt so the
     // operator can retry once the transient failure/approval issue is fixed.
-    if (store.updateRecordStatus) {
-      await store.updateRecordStatus(tenantId, messageId, "applied", errMsg);
-    }
+    await store.updateRecordStatus(tenantId, messageId, "applied", errMsg);
     return {
       messageId,
       labelsRestored: [],
@@ -137,10 +133,10 @@ export async function rollbackRun(
   runId: string,
   opts?: RollbackOptions,
 ): Promise<RollbackRunResult> {
-  let records = store.getRecordsByRun ? await store.getRecordsByRun(tenantId, runId) : [];
+  let records = await store.getRecordsByRun(tenantId, runId);
 
-  // Fallback to listRecords if getRecordsByRun not available
-  if (records.length === 0 && store.listRecords) {
+  // Fallback to listRecords for stores that only index by run via listing
+  if (records.length === 0) {
     const all = await store.listRecords(tenantId, { runId, limit: 1000 });
     records = all.filter((r) => r.runId === runId);
   }
@@ -161,8 +157,8 @@ export async function rollbackRun(
     }
   }
 
-  // Update run record in SQLite only when every applied message rolled back.
-  if (store.getRun && store.recordRun && totalFailed === 0 && appliedRecords.length > 0) {
+  // Update run record only when every applied message rolled back.
+  if (totalFailed === 0 && appliedRecords.length > 0) {
     const run = await store.getRun(tenantId, runId);
     if (run) {
       run.status = "rolled_back";

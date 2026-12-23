@@ -2667,7 +2667,7 @@ describe("AgentEvent stream — cleanup lifecycle", () => {
     }) as unknown as typeof fetch;
 
     const store = new SqliteTriageStore({ dbPath: ":memory:" });
-    store.init();
+    await store.init();
 
     const config = loadConfig({ GATEWAY_API_KEY: "k" });
     const agent = createGmailAssistantAgent({
@@ -2691,7 +2691,7 @@ describe("AgentEvent stream — cleanup lifecycle", () => {
     expect(report.ok).toBe(true);
 
     // All events for the run tree are queryable from the store
-    const tree = store.listEvents("personal", "cleanup-sqlite-1", {
+    const tree = await store.listEvents("personal", "cleanup-sqlite-1", {
       includeDescendants: true,
     });
     const types = tree.map((e) => e.type);
@@ -2711,11 +2711,11 @@ describe("AgentEvent stream — cleanup lifecycle", () => {
 
     // Events survive a fresh connection to the same DB file (durability)
     // verified implicitly by the run summary row:
-    const run = store.getRun("personal", "cleanup-sqlite-1");
+    const run = await store.getRun("personal", "cleanup-sqlite-1");
     expect(run?.status).toBe("completed");
     expect(run?.totalTokens).toBe(120);
 
-    store.close();
+    await store.close();
   });
 
   it("emits run.heartbeat events during the run and stops them at run.finished", async () => {

@@ -67,7 +67,7 @@ their old grant, so **disconnect/reconnect** after changing the profile.
 
 | Profile | Scope(s) requested | Why it is required | Not granted |
 | --- | --- | --- | --- |
-| `modify` (default triage) | `https://www.googleapis.com/auth/gmail.modify` | Read message metadata/content for classification, create/apply triage labels, archive by removing `INBOX`, and mark read/unread for explicitly approved actions. | No sending/composing, no permanent deletion, no settings/filters/forwarding, no contacts, no Drive. |
+| `modify` (default triage) | `https://www.googleapis.com/auth/gmail.modify` | Read message metadata/content for classification, create/apply triage labels, archive by removing `INBOX`, mark read/unread for explicitly approved actions, and approve and undo/rollback approved actions via the same label/read-state operations. | No sending/composing, no permanent deletion, no settings/filters/forwarding, no contacts, no Drive. |
 | `readonly` (beta preview) | `https://www.googleapis.com/auth/gmail.readonly` | Read threads/metadata and run read-only triage previews without changing the mailbox. | No label/archive/read-state changes. Mutating tools are not registered; non-dry-run cleanup, approve, rollback, and non-dry-run scheduler starts are refused with `400`. |
 
 Notes:

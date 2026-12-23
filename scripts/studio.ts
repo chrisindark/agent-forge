@@ -12,6 +12,7 @@
  */
 import "dotenv/config";
 import { createStudioServer } from "../src/server/studio-server.js";
+import { redactText } from "../src/core/redact.js";
 
 async function main(): Promise<void> {
   const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -54,6 +55,9 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error("Failed to start Studio Server:", err);
+  console.error(
+    "Failed to start Studio Server:",
+    redactText(err instanceof Error ? err.message : String(err)),
+  );
   process.exit(1);
 });
