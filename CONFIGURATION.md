@@ -55,6 +55,21 @@ Legacy aliases: `GATEWAY_URL` maps to `LLM_BASE_URL` and `GATEWAY_API_KEY` maps 
 | `GMAIL_REFRESH_TOKEN` | — | optional | Legacy single-account bootstrap token. |
 | `GMAIL_ACCESS_TOKEN` | — | optional | Legacy single-account bootstrap token. |
 | `GMAIL_TOKEN_ENCRYPTION_KEY` | — | in production | AES-256-GCM key for encrypting Gmail OAuth tokens at rest (`enc:v1:...` envelopes). Accepts base64-32, hex-64, or a passphrase hashed with SHA-256. Required when `NODE_ENV=production`; local dev falls back to an auto-generated 0600 `data/.gmail-token.key`. |
+| `DATABASE_URL` | — | for hosted/Postgres | Runtime Postgres connection (Supabase transaction pooler URL for the `agent_forge_app` role). Server-only. |
+| `MIGRATION_DATABASE_URL` / `DIRECT_URL` | — | for migrations | Direct/session Postgres URL (port 5432) used by `npm run db:migrate`; falls back to `DIRECT_URL`/`DATABASE_URL`. |
+| `APP_DB_ROLE` | `agent_forge_app` | optional | Non-superuser runtime role (`NOBYPASSRLS`, no DDL). |
+| `APP_DB_PASSWORD` | — | for `db:set-role-password` | Password set on `APP_DB_ROLE` via `npm run db:set-role-password`; weak/default values are rejected. |
+| `DATABASE_SSL` | `require` | optional | `disable` / `require` / `verify-full`. |
+| `DATABASE_SSL_REJECT_UNAUTHORIZED` | `true` | optional | TLS certificate verification for DB connections. |
+| `DATABASE_SSL_ROOT_CERT` | — | optional | Root CA PEM for `verify-full` DB connections. |
+| `PG_POOL_MAX` / `PG_POOL_IDLE_TIMEOUT_MS` | `5` / `10000` | optional | Postgres pool sizing (use 1/instance on serverless). |
+| `SUPABASE_URL` | — | for Supabase Auth | Project URL; derives JWKS `/auth/v1/.well-known/jwks.json` and issuer `/auth/v1`. |
+| `SUPABASE_JWKS_URL` / `SUPABASE_JWT_ISSUER` | — | optional overrides | Explicit JWKS URL/issuer overrides. |
+| `SUPABASE_JWT_AUDIENCE` | `authenticated` | optional | Expected JWT `aud`. |
+| `SUPABASE_JWT_ALGORITHMS` | `ES256,RS256` | optional | Accepted JWT algorithms (JWKS asymmetric keys; HS256 legacy not enabled by default). |
+| `SUPABASE_AUTH_ENABLED` | `false` | optional | When `true`, `scripts/studio.ts` wires the Supabase authenticator (requires `DATABASE_URL`). |
+| `SUPABASE_SECRET_KEY` / `SUPABASE_SERVICE_ROLE_KEY` | — | server-only | Supabase admin/service credentials; trusted server/deploy paths only, never in clients. |
+| `PLATFORM_ADMIN_USER_IDS` | — | optional | Comma-separated Supabase user ids granted platform-admin (`isAdmin`) privileges. |
 
 ## Notes
 

@@ -131,6 +131,16 @@
       "export": "DaemonRunner",
       "test": "tests/daemon.test.ts",
       "testNeedle": "DaemonRunner"
+    },
+    {
+      "id": "mcp-client-adapter",
+      "readmeCapability": "MCP Streamable HTTP client adapter:",
+      "doc": "README.md",
+      "claim": "Zero-dependency `McpHttpClient` and `registerMcpTools` adapter with fail-closed mutation classification, schema pass-through, byte caps, and redacted errors.",
+      "source": "src/tools/mcp/adapter.ts",
+      "export": "registerMcpTools",
+      "test": "tests/mcp-client.test.ts",
+      "testNeedle": "registerMcpTools"
     }
   ]
 }

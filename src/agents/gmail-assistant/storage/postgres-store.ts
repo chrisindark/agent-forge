@@ -35,6 +35,8 @@ export interface PostgresTriageStoreOptions {
   max?: number;
   /** Idle timeout for an internally created pool (default: 10s). */
   idleTimeoutMillis?: number;
+  /** Canonical SQL migrations directory when autoMigrate is enabled. */
+  migrationsDir?: string;
 }
 
 function validateTenant(tenantId: string): void {
@@ -151,6 +153,7 @@ export class PostgresTriageStore implements TriageStore {
   private readonly pool: Pool;
   private readonly ownsPool: boolean;
   private readonly autoMigrate: boolean;
+  private readonly migrationsDir?: string;
   private closed = false;
 
   constructor(opts: PostgresTriageStoreOptions = {}) {
@@ -171,7 +174,9 @@ export class PostgresTriageStore implements TriageStore {
       });
       this.ownsPool = true;
     }
-    this.autoMigrate = opts.autoMigrate ?? true;
+    // ADR 0005: migrations run from a deployment/script step by default.
+    this.autoMigrate = opts.autoMigrate ?? false;
+    this.migrationsDir = opts.migrationsDir;
   }
 
   private assertOpen(): void {
@@ -183,7 +188,7 @@ export class PostgresTriageStore implements TriageStore {
   async init(): Promise<void> {
     this.assertOpen();
     if (this.autoMigrate) {
-      await runPostgresMigrations(this.pool);
+      await runPostgresMigrations(this.pool, { migrationsDir: this.migrationsDir });
     }
     await this.pool.query("SELECT 1");
   }
@@ -192,7 +197,7 @@ export class PostgresTriageStore implements TriageStore {
     this.assertOpen();
     validateTenant(tenantId);
     const res = await this.pool.query(
-      "SELECT 1 FROM processed_messages WHERE tenant_id = $1 AND message_id = $2 AND status <> 'failed' LIMIT 1",
+      "SELECT 1 FROM processed_messages WHERE tenant_id = $1 AND account_id = $1 AND message_id = $2 AND status <> 'failed' LIMIT 1",
       [tenantId, messageId],
     );
     return (res.rowCount ?? 0) > 0;
@@ -203,7 +208,7 @@ export class PostgresTriageStore implements TriageStore {
     validateTenant(tenantId);
     if (messageIds.length === 0) return [];
     const res = await this.pool.query(
-      "SELECT message_id FROM processed_messages WHERE tenant_id = $1 AND message_id = ANY($2::text[]) AND status <> 'failed'",
+      "SELECT message_id FROM processed_messages WHERE tenant_id = $1 AND account_id = $1 AND message_id = ANY($2::text[]) AND status <> 'failed'",
       [tenantId, messageIds],
     );
     const processed = new Set(
@@ -222,11 +227,12 @@ export class PostgresTriageStore implements TriageStore {
         validateTenant(r.tenantId);
         await client.query(
           `INSERT INTO processed_messages (
-            tenant_id, message_id, thread_id, run_id, subject, sender, received_at,
+            tenant_id, account_id, message_id, thread_id, run_id, subject, sender, received_at,
             category, importance, urgency, action_required, suggested_action,
             confidence, labels_applied, labels_removed, retained_in_inbox, status, processed_at, error
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::jsonb,$16,$17,$18,$19)
-          ON CONFLICT (tenant_id, message_id) DO UPDATE SET
+          ) VALUES ($1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::jsonb,$16,$17,$18,$19)
+          ON CONFLICT (account_id, message_id) DO UPDATE SET
+            tenant_id = EXCLUDED.tenant_id,
             thread_id = EXCLUDED.thread_id,
             run_id = COALESCE(EXCLUDED.run_id, processed_messages.run_id),
             subject = EXCLUDED.subject,
@@ -284,7 +290,7 @@ export class PostgresTriageStore implements TriageStore {
     this.assertOpen();
     validateTenant(tenantId);
     const res = await this.pool.query(
-      "SELECT * FROM processed_messages WHERE tenant_id = $1 AND message_id = $2 LIMIT 1",
+      "SELECT * FROM processed_messages WHERE tenant_id = $1 AND account_id = $1 AND message_id = $2 LIMIT 1",
       [tenantId, messageId],
     );
     const row = res.rows[0] as Record<string, unknown> | undefined;
@@ -295,7 +301,7 @@ export class PostgresTriageStore implements TriageStore {
     tenantId: string,
     options?: ListRecordsOptions,
   ): { where: string; params: unknown[] } {
-    let where = "tenant_id = $1";
+    let where = "tenant_id = $1 AND account_id = $1";
     const params: unknown[] = [tenantId];
     const add = (column: string, value: unknown): void => {
       params.push(value);
@@ -341,7 +347,7 @@ export class PostgresTriageStore implements TriageStore {
     this.assertOpen();
     validateTenant(tenantId);
     const res = await this.pool.query(
-      "SELECT * FROM processed_messages WHERE tenant_id = $1 AND run_id = $2 ORDER BY processed_at ASC",
+      "SELECT * FROM processed_messages WHERE tenant_id = $1 AND account_id = $1 AND run_id = $2 ORDER BY processed_at ASC",
       [tenantId, runId],
     );
     return (res.rows as Array<Record<string, unknown>>).map(mapRecordRow);
@@ -351,7 +357,7 @@ export class PostgresTriageStore implements TriageStore {
     this.assertOpen();
     validateTenant(tenantId);
     const res = await this.pool.query(
-      "SELECT category, status, action_required, importance, urgency, retained_in_inbox FROM processed_messages WHERE tenant_id = $1",
+      "SELECT category, status, action_required, importance, urgency, retained_in_inbox FROM processed_messages WHERE tenant_id = $1 AND account_id = $1",
       [tenantId],
     );
     const rows = res.rows as Array<Record<string, unknown>>;
@@ -388,9 +394,10 @@ export class PostgresTriageStore implements TriageStore {
     validateTenant(checkpoint.tenantId);
     await this.pool.query(
       `INSERT INTO checkpoints (
-        tenant_id, query, page_token, next_page_token, total_processed, last_message_date, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7)
-      ON CONFLICT (tenant_id, query) DO UPDATE SET
+        tenant_id, account_id, query, page_token, next_page_token, total_processed, last_message_date, updated_at
+      ) VALUES ($1,$1,$2,$3,$4,$5,$6,$7)
+      ON CONFLICT (account_id, query) DO UPDATE SET
+        tenant_id = EXCLUDED.tenant_id,
         page_token = EXCLUDED.page_token,
         next_page_token = EXCLUDED.next_page_token,
         total_processed = EXCLUDED.total_processed,
@@ -412,7 +419,7 @@ export class PostgresTriageStore implements TriageStore {
     this.assertOpen();
     validateTenant(tenantId);
     const res = await this.pool.query(
-      "SELECT * FROM checkpoints WHERE tenant_id = $1 AND query = $2 LIMIT 1",
+      "SELECT * FROM checkpoints WHERE tenant_id = $1 AND account_id = $1 AND query = $2 LIMIT 1",
       [tenantId, query],
     );
     const row = res.rows[0] as Record<string, unknown> | undefined;
@@ -433,11 +440,11 @@ export class PostgresTriageStore implements TriageStore {
     validateTenant(run.tenantId);
     await this.pool.query(
       `INSERT INTO triage_runs (
-        run_id, tenant_id, command, query, dry_run, allow_archiving,
+        run_id, tenant_id, account_id, command, query, dry_run, allow_archiving,
         total_scanned, total_processed, total_skipped, status, error,
         started_at, finished_at, duration_ms, parent_run_id, steps,
         total_tokens, estimated_cost_usd, error_kind
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+      ) VALUES ($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
       ON CONFLICT (run_id) DO UPDATE SET
         total_scanned = EXCLUDED.total_scanned,
         total_processed = EXCLUDED.total_processed,
@@ -479,7 +486,7 @@ export class PostgresTriageStore implements TriageStore {
     this.assertOpen();
     validateTenant(tenantId);
     const res = await this.pool.query(
-      "SELECT * FROM triage_runs WHERE tenant_id = $1 AND run_id = $2 LIMIT 1",
+      "SELECT * FROM triage_runs WHERE tenant_id = $1 AND account_id = $1 AND run_id = $2 LIMIT 1",
       [tenantId, runId],
     );
     const row = res.rows[0] as Record<string, unknown> | undefined;
@@ -490,7 +497,7 @@ export class PostgresTriageStore implements TriageStore {
     this.assertOpen();
     validateTenant(tenantId);
     const res = await this.pool.query(
-      "SELECT * FROM triage_runs WHERE tenant_id = $1 ORDER BY started_at DESC LIMIT $2",
+      "SELECT * FROM triage_runs WHERE tenant_id = $1 AND account_id = $1 ORDER BY started_at DESC LIMIT $2",
       [tenantId, limit],
     );
     return (res.rows as Array<Record<string, unknown>>).map(mapRunRow);
@@ -505,7 +512,7 @@ export class PostgresTriageStore implements TriageStore {
     this.assertOpen();
     validateTenant(tenantId);
     await this.pool.query(
-      "UPDATE processed_messages SET status = $1, error = $2 WHERE tenant_id = $3 AND message_id = $4",
+      "UPDATE processed_messages SET status = $1, error = $2 WHERE tenant_id = $3 AND account_id = $3 AND message_id = $4",
       [status, error ?? null, tenantId, messageId],
     );
   }
@@ -518,7 +525,7 @@ export class PostgresTriageStore implements TriageStore {
     this.assertOpen();
     validateTenant(tenantId);
     await this.pool.query(
-      "UPDATE processed_messages SET status = 'applied', labels_removed = $1::jsonb WHERE tenant_id = $2 AND message_id = $3",
+      "UPDATE processed_messages SET status = 'applied', labels_removed = $1::jsonb WHERE tenant_id = $2 AND account_id = $2 AND message_id = $3",
       [JSON.stringify(labelsRemoved), tenantId, messageId],
     );
   }
@@ -533,8 +540,8 @@ export class PostgresTriageStore implements TriageStore {
       for (const e of events) {
         await client.query(
           `INSERT INTO run_events (
-            event_id, run_id, parent_run_id, seq, ts, level, source, type, agent, tenant_id, data_json
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+            event_id, run_id, parent_run_id, seq, ts, level, source, type, agent, tenant_id, account_id, data_json
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11)
           ON CONFLICT (event_id) DO NOTHING`,
           [
             e.eventId,
@@ -574,7 +581,7 @@ export class PostgresTriageStore implements TriageStore {
     const limit = options?.limit ?? 1000;
     const parentRunId = options?.includeDescendants ? runId : null;
     const res = await this.pool.query(
-      "SELECT * FROM run_events WHERE tenant_id = $1 AND (run_id = $2 OR parent_run_id = $3) ORDER BY ts ASC, seq ASC LIMIT $4",
+      "SELECT * FROM run_events WHERE tenant_id = $1 AND account_id = $1 AND (run_id = $2 OR parent_run_id = $3) ORDER BY ts ASC, seq ASC LIMIT $4",
       [tenantId, runId, parentRunId, limit],
     );
     return (res.rows as Array<Record<string, unknown>>).map(mapEventRow);
@@ -584,7 +591,7 @@ export class PostgresTriageStore implements TriageStore {
     this.assertOpen();
     validateTenant(tenantId);
     const res = await this.pool.query(
-      "SELECT COALESCE(MAX(event_seq), 0)::bigint AS max_rid FROM run_events WHERE tenant_id = $1",
+      "SELECT COALESCE(MAX(event_seq), 0)::bigint AS max_rid FROM run_events WHERE tenant_id = $1 AND account_id = $1",
       [tenantId],
     );
     return Number((res.rows[0] as { max_rid: string | number } | undefined)?.max_rid ?? 0);
@@ -599,7 +606,8 @@ export class PostgresTriageStore implements TriageStore {
     validateTenant(tenantId);
     const limit = options?.limit ?? 500;
     const params: unknown[] = [tenantId, afterRowid];
-    let sql = "SELECT * FROM run_events WHERE tenant_id = $1 AND event_seq > $2";
+    let sql =
+      "SELECT * FROM run_events WHERE tenant_id = $1 AND account_id = $1 AND event_seq > $2";
     if (options?.runId) {
       params.push(options.runId);
       sql += ` AND run_id = $${params.length}`;
@@ -621,10 +629,10 @@ export class PostgresTriageStore implements TriageStore {
   async pruneEvents(tenantId: string, olderThanIso: string): Promise<number> {
     this.assertOpen();
     validateTenant(tenantId);
-    const res = await this.pool.query("DELETE FROM run_events WHERE tenant_id = $1 AND ts < $2", [
-      tenantId,
-      olderThanIso,
-    ]);
+    const res = await this.pool.query(
+      "DELETE FROM run_events WHERE tenant_id = $1 AND account_id = $1 AND ts < $2",
+      [tenantId, olderThanIso],
+    );
     return res.rowCount ?? 0;
   }
 
@@ -632,7 +640,7 @@ export class PostgresTriageStore implements TriageStore {
     this.assertOpen();
     validateTenant(tenantId);
     const res = await this.pool.query(
-      "DELETE FROM triage_runs WHERE tenant_id = $1 AND started_at < $2 AND status <> 'running'",
+      "DELETE FROM triage_runs WHERE tenant_id = $1 AND account_id = $1 AND started_at < $2 AND status <> 'running'",
       [tenantId, olderThanIso],
     );
     return res.rowCount ?? 0;
@@ -642,7 +650,7 @@ export class PostgresTriageStore implements TriageStore {
     this.assertOpen();
     validateTenant(tenantId);
     const res = await this.pool.query(
-      "SELECT * FROM triage_runs WHERE tenant_id = $1 AND status = 'running' AND started_at < $2 ORDER BY started_at ASC",
+      "SELECT * FROM triage_runs WHERE tenant_id = $1 AND account_id = $1 AND status = 'running' AND started_at < $2 ORDER BY started_at ASC",
       [tenantId, olderThanIso],
     );
     return (res.rows as Array<Record<string, unknown>>).map(mapRunRow);
@@ -658,7 +666,7 @@ export class PostgresTriageStore implements TriageStore {
          error = COALESCE(error, $3),
          error_kind = 'orphaned',
          finished_at = COALESCE(finished_at, $4)
-       WHERE tenant_id = $1 AND status = 'running' AND started_at < $2
+       WHERE tenant_id = $1 AND account_id = $1 AND status = 'running' AND started_at < $2
        RETURNING *`,
       [
         tenantId,

@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { PostgresTriageStore } from "../src/agents/gmail-assistant/storage/postgres-store.js";
 import {
-  POSTGRES_MIGRATIONS,
+  loadPostgresMigrations,
   runPostgresMigrations,
 } from "../src/agents/gmail-assistant/storage/postgres-migrations.js";
 import { SqliteTriageStore } from "../src/agents/gmail-assistant/storage/sqlite-store.js";
@@ -298,17 +298,18 @@ describePostgres("L8 PostgresTriageStore integration", () => {
   const tenantA = `pg-parity-a-${suffix}`;
   const tenantB = `pg-parity-b-${suffix}`;
 
-  it("applies embedded migrations idempotently", async () => {
+  it("applies canonical SQL migrations idempotently with role/grants", async () => {
     const pool = new Pool({ connectionString: url });
     try {
-      await runPostgresMigrations(pool);
+      const first = await runPostgresMigrations(pool);
+      expect(first.applied.length).toBeGreaterThanOrEqual(3);
       const second = await runPostgresMigrations(pool);
-      expect(second).toEqual([]);
+      expect(second.applied).toEqual([]);
       const rows = await pool.query<{ id: string }>(
         "SELECT id FROM agent_forge_schema_migrations ORDER BY id",
       );
       const ids = rows.rows.map((r) => r.id);
-      for (const migration of POSTGRES_MIGRATIONS) {
+      for (const migration of loadPostgresMigrations()) {
         expect(ids).toContain(migration.id);
       }
       const tables = await pool.query<{ table_name: string }>(
@@ -317,6 +318,9 @@ describePostgres("L8 PostgresTriageStore integration", () => {
       const names = tables.rows.map((r) => r.table_name);
       expect(names).toEqual(
         expect.arrayContaining([
+          "tenants",
+          "tenant_members",
+          "gmail_accounts",
           "processed_messages",
           "checkpoints",
           "triage_runs",
@@ -324,6 +328,117 @@ describePostgres("L8 PostgresTriageStore integration", () => {
           "agent_forge_schema_migrations",
         ]),
       );
+
+      const role = await pool.query<{
+        rolsuper: boolean;
+        rolbypassrls: boolean;
+        rolcreaterole: boolean;
+        rolcreatedb: boolean;
+      }>(
+        "SELECT rolsuper, rolbypassrls, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname = 'agent_forge_app'",
+      );
+      expect(role.rows[0]).toEqual({
+        rolsuper: false,
+        rolbypassrls: false,
+        rolcreaterole: false,
+        rolcreatedb: false,
+      });
+      const migrationTablePrivilege = await pool.query<{ can_select: boolean }>(
+        "SELECT has_table_privilege('agent_forge_app', 'agent_forge_schema_migrations', 'SELECT') AS can_select",
+      );
+      expect(migrationTablePrivilege.rows[0]?.can_select).toBe(false);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it("enforces RLS with app role context and tenant/account helpers (L9.3 schema)", async () => {
+    const pool = new Pool({ connectionString: url });
+    const tenantA = randomUUID();
+    const userA = randomUUID();
+    const accountA = `rls-account-a-${suffix}`;
+    const otherAccount = `rls-account-b-${suffix}`;
+    try {
+      await runPostgresMigrations(pool);
+      const store = new PostgresTriageStore({ connectionString: url });
+      await store.init();
+
+      await pool.query("DELETE FROM tenants WHERE id = $1", [tenantA]);
+      await pool.query(
+        "INSERT INTO tenants (id, name, plan, max_gmail_accounts, owner_user_id) VALUES ($1, 'RLS Test', 'personal', 1, $2::uuid)",
+        [tenantA, userA],
+      );
+      await pool.query(
+        "INSERT INTO tenant_members (tenant_id, user_id, role) VALUES ($1, $2::uuid, 'owner')",
+        [tenantA, userA],
+      );
+      await pool.query(
+        "INSERT INTO gmail_accounts (id, tenant_id, label, email_address) VALUES ($1, $2, 'A', 'a@example.com')",
+        [accountA, tenantA],
+      );
+      await store.recordBatch([record(tenantA, "rls-msg-a")]);
+      // Legacy store writes account_id = tenantId until scoped TriageScope (L9.3) lands.
+      await pool.query(
+        "UPDATE processed_messages SET account_id = $2 WHERE tenant_id = $1 AND message_id = 'rls-msg-a'",
+        [tenantA, accountA],
+      );
+
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE agent_forge_app");
+        await client.query(
+          "SELECT set_config('app.current_user_id', $1, true), set_config('app.current_tenant_id', $2, true), set_config('app.current_account_id', $3, true)",
+          [userA, tenantA, accountA],
+        );
+        const tenants = await client.query<{ id: string }>("SELECT id FROM tenants ORDER BY id");
+        expect(tenants.rows.map((r) => r.id)).toEqual([tenantA]);
+        const members = await client.query<{ tenant_id: string }>(
+          "SELECT tenant_id FROM tenant_members",
+        );
+        expect(members.rows.map((r) => r.tenant_id)).toEqual([tenantA]);
+        const accounts = await client.query<{ id: string }>(
+          "SELECT id FROM gmail_accounts ORDER BY id",
+        );
+        expect(accounts.rows.map((r) => r.id)).toEqual([accountA]);
+        const messages = await client.query<{ account_id: string; message_id: string }>(
+          "SELECT account_id, message_id FROM processed_messages ORDER BY message_id",
+        );
+        expect(messages.rows).toEqual([{ account_id: accountA, message_id: "rls-msg-a" }]);
+
+        // Wrong account context sees no triage rows and cannot insert cross-account rows.
+        await client.query("SELECT set_config('app.current_account_id', $1, true)", [otherAccount]);
+        expect((await client.query("SELECT * FROM processed_messages")).rows).toEqual([]);
+        await client.query("SAVEPOINT rls_cross");
+        await expect(
+          client.query(
+            `INSERT INTO processed_messages (
+              tenant_id, account_id, message_id, thread_id, category, importance, urgency,
+              action_required, confidence, labels_applied, labels_removed, retained_in_inbox,
+              status, processed_at
+            ) VALUES ($1, $2, 'rls-cross', 't', 'work', 'normal', 'none', false, 0.9,
+              '[]'::jsonb, '[]'::jsonb, true, 'dry_run', '2026-11-01T00:00:00Z')`,
+            [tenantA, accountA],
+          ),
+        ).rejects.toThrow(/row-level security|policy/i);
+        await client.query("ROLLBACK TO SAVEPOINT rls_cross");
+
+        // Wrong tenant context sees no tenant/account rows.
+        await client.query(
+          "SELECT set_config('app.current_tenant_id', $1, true), set_config('app.current_account_id', $2, true)",
+          [randomUUID(), randomUUID()],
+        );
+        expect((await client.query("SELECT * FROM gmail_accounts")).rows).toEqual([]);
+        expect((await client.query("SELECT * FROM processed_messages")).rows).toEqual([]);
+        await client.query("ROLLBACK");
+      } finally {
+        client.release();
+      }
+
+      await store.dropTenant(tenantA);
+      await pool.query("DELETE FROM gmail_accounts WHERE tenant_id = $1", [tenantA]);
+      await pool.query("DELETE FROM tenant_members WHERE tenant_id = $1", [tenantA]);
+      await pool.query("DELETE FROM tenants WHERE id = $1", [tenantA]);
     } finally {
       await pool.end();
     }
@@ -331,7 +446,10 @@ describePostgres("L8 PostgresTriageStore integration", () => {
 
   it("matches SqliteTriageStore behavior across the full contract", async () => {
     const sqliteStore = new SqliteTriageStore({ dbPath: ":memory:" });
-    const postgresStore = new PostgresTriageStore({ connectionString: url });
+    const postgresStore = new PostgresTriageStore({
+      connectionString: url,
+      autoMigrate: true,
+    });
     const sqliteResult = await runParityScenario(sqliteStore, tenantA, tenantB);
     const postgresResult = await runParityScenario(postgresStore, tenantA, tenantB);
     expect(postgresResult).toEqual(sqliteResult);

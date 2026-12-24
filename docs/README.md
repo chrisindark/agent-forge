@@ -12,6 +12,7 @@ Use this as the map for the docs set.
 - [local-data-safety.md](./local-data-safety.md) — local storage risks, secret redaction, disconnect/purge
 - [oauth-setup.md](./oauth-setup.md) — Gmail OAuth scopes, redirects, verification checklist
 - [postgres-store.md](./postgres-store.md) — Postgres TriageStore + Dockerized parity tests (L8)
+- [supabase.md](./supabase.md) — L9 migrations/roles/RLS, Supabase Auth verifier, runner
 - [evals/README.md](./evals/README.md) — model eval runbook
 
 ## Reference

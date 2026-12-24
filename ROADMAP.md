@@ -118,16 +118,72 @@ Goal: one user can safely triage real Gmail locally with clear manual controls.
   - [x] Add Postgres-backed store implementation + migration + integration tests proving parity with SQLite.
   - Implementation: `PostgresTriageStore` (`src/agents/gmail-assistant/storage/postgres-store.ts`, `pg` driver, injected `Pool` or connection string) implements the full async `TriageStore` contract; embedded idempotent migrations with advisory-lock tracking (`postgres-migrations.ts`, `0001_triage_store` tables/indexes matching SQLite semantics, `event_seq BIGSERIAL` tail cursor); shared tenant-id validation (`storage/tenant.ts`). `tests/postgres-store.test.ts` (skipped unless `POSTGRES_TEST_URL`, `npm run test:postgres`) proves migration idempotency and runs one deterministic scenario against both Postgres and SQLite asserting identical results across records/dedupe/filters/pagination, checkpoints, runs/status, events/tree/tail/prune, orphans/reap, retention, tenant listing/purge, invalid-tenant rejection. CI job `postgres-integration` runs it against a Dockerized `postgres:16-alpine` service container; locally ran green against Docker Postgres 16. Runbook: `docs/postgres-store.md`. Supabase RLS/Auth/service-role wiring remains Phase 2.
 
-- [ ] **L9 Supabase-ready auth boundary (design, then implement)** — boundary shipped (`StudioPrincipal` / `StudioAuthenticator` + per-route tenant checks); Supabase Auth/JWT resolver implementation remains Phase 2.
+- [ ] **L9 Supabase-ready auth boundary (design, then implement)** — boundary shipped (`StudioPrincipal` / `StudioAuthenticator` + per-route tenant checks); L9 adds Supabase Postgres roles/grants/RLS, Supabase Auth verification, tenant-owned Gmail accounts with tier quotas, and signed internal triggers, then TOTP. Decision records: [ADR 0005](./docs/adr/0005-supabase-tenant-rls-auth.md).
   - [x] Define user/session -> tenant mapping; no client-supplied tenant trusted.
+  - **Locked decisions (2026-12-23, ADR 0005):**
+    - **D1 — Tenant model:** tenant = workspace/billing/authz boundary. Gmail accounts are tenant-owned resources (1:N); never 1 Gmail = 1 tenant. `tenants`, `tenant_members`, `gmail_accounts.tenant_id`; triage rows carry both `tenant_id` and `account_id`. Tier quota from `tenants.plan` + `max_gmail_accounts`, enforced server-side on connect (tenant row lock + count; DB trigger as defense-in-depth); billing integration later.
+    - **D2 — RLS & isolation:** runtime connects as non-superuser `agent_forge_app` (`NOBYPASSRLS`, no DDL); every store op runs in a transaction with `set_config('app.current_tenant_id', $1, true)` + `app.current_account_id` / `app.current_user_id`; helpers return NULL when unset (fail closed); `TriageStore` scope becomes `{ tenantId, accountId }`; cross-tenant maintenance uses a separate privileged pool in trusted server paths only.
+    - **D3 — Migrations & credentials:** `supabase/migrations/*.sql` is the single migration source; repo runner (`db:migrate` / `db:status` / `db:set-role-password`) with checksum tracking, advisory lock, lock timeout, `--to`; migrations use direct/session connection (`MIGRATION_DATABASE_URL`), runtime uses transaction pooler (`DATABASE_URL`); `autoMigrate` off by default; privileged DB/service credentials never in request handlers or clients; revoke `anon`/`authenticated`/`PUBLIC`; migration table unreachable by app role.
+    - **D4 — Supabase Auth:** server-side JWT verification with `jose` (cached JWKS, ES256/RS256, issuer/audience derived from `SUPABASE_URL`, `sub` required); `user_metadata` never used for authz; tenants resolved from `tenant_members` in a user-context tx (personal tenant auto-provisioned `= user_id`); platform admin via `PLATFORM_ADMIN_USER_IDS` only; injectable JWKS for hermetic tests; DB outage → 503 not 401.
+    - **D5 — Auth transport:** L9 verifies Bearer access tokens (`Authorization: Bearer <supabase access token>`) through `StudioAuthenticator`; dashboard login/cookie UX later; `STUDIO_AUTH_TOKEN` stays local-admin only; public Studio fails closed without Supabase config.
+    - **D6 — Scope stop:** L9 ends at the Supabase backend boundary (L9.1–L9.6). Postgres usage ledger/rate limiter/audit/runs, stateless Vercel handlers, SSE/scheduler hosting, HF endpoint, Gmail OAuth prod config, web client stay separate Phase 2 items.
+    - **D7 — TOTP & deferred features:** app-owned TOTP (nexestate `user_two_factors` pattern) ships as L9.7 after core L9; Supabase Storage, signup approval/invites, impersonation, app-tracked sessions, Next.js SSR auth deferred until needed.
+
+- [ ] **L9.1 Migration runner, SQL schema, and DB roles/grants**
+  - [x] Canonical SQL under `supabase/migrations/`: `0001_triage_store.sql` with `tenant_id` + `account_id` on triage tables (`run_events` scope columns NOT NULL), `0002_app_role_and_grants.sql`, `0003_rls_helpers_and_policies.sql` (helpers/Rls policies included ahead of L9.3; see `docs/supabase.md`).
+  - [x] `agent_forge_app` role (`LOGIN NOBYPASSRLS NOSUPERUSER`, no DDL), DML/sequence grants, default privileges, revoke `anon`/`authenticated`/PUBLIC, lock `agent_forge_schema_migrations` and any admin schema.
+  - [x] Repo runner `scripts/db-migrate.ts`: checksum tracking, advisory lock, `lock_timeout`, `--status`, `--to`; npm scripts `db:migrate`, `db:status`, `db:set-role-password` (refuse weak/default password).
+  - [x] Zod config for `DATABASE_URL`, `MIGRATION_DATABASE_URL`/`DIRECT_URL`, `APP_DB_ROLE`, `APP_DB_PASSWORD`, `DATABASE_SSL`/`_REJECT_UNAUTHORIZED`/`_ROOT_CERT`, pool/timeouts; `.env.example` placeholders; `PostgresTriageStore` `autoMigrate` off by default.
+  - [ ] Tests: migration idempotency + role attributes/grants done in Docker (`tests/postgres-store.test.ts`); checksum-drift detection test and direct-vs-pooler guardrail tests remain; update L8 parity scenario to `TriageScope` in L9.3.
+
+- [ ] **L9.2 Tenants, memberships, Gmail accounts, and tier quota**
+  - [ ] `tenants` (`plan`, `max_gmail_accounts`, `owner_user_id`), `tenant_members` (`role`), `gmail_accounts` (`tenant_id`, unique email per tenant, encrypted tokens, status) tables + RLS.
+  - [ ] Plan/quota defaults in code; server-side connect check in a transaction (`tenants … FOR UPDATE` + account count) before OAuth state minting; DB trigger defense-in-depth.
+  - [ ] Personal tenant provisioning (`id = user_id`) idempotent on first verified request; tenant listing for the principal.
+  - [ ] Tests: membership scoping, quota accept/reject (and race), cross-tenant denial.
+
+- [ ] **L9.3 RLS policies and scoped TriageStore**
+  - [x] Helper functions `current_tenant_id()`, `current_account_id()`, `current_user_id()`, `is_tenant_member()`, `is_tenant_owner()` (fail closed when unset); RLS enabled on all tenant/account/triage tables; `FOR ALL TO agent_forge_app` policies with `USING` + `WITH CHECK`.
+  - [ ] `TriageScope { tenantId, accountId }` across `TriageStore` contract, SQLite/Memory/Postgres stores, Studio/CLI callers, and tests; SQLite path stays keyed by `accountId` (legacy dirs compatible).
+  - [ ] `PostgresTriageStore`: every method runs in one tenant/account context transaction; privileged maintenance pool for `listTenantIds`/global retention, tenant-scoped `dropTenant`.
+  - [ ] Tests: functional Docker RLS as `agent_forge_app` (own tenant/account visible, cross-tenant/account hidden, cross-account insert rejected) passes; full L8 parity scenario as `agent_forge_app` pending TriageScope wiring.
+
+- [ ] **L9.4 Supabase Auth verifier and Studio authenticator**
+  - [x] Add `jose`; config `SUPABASE_URL`, derived `SUPABASE_JWKS_URL`/`SUPABASE_JWT_ISSUER`, `SUPABASE_JWT_AUDIENCE` (default `authenticated`), `SUPABASE_JWT_ALGORITHMS` (default `ES256,RS256`), `SUPABASE_AUTH_ENABLED`, server-only `SUPABASE_SECRET_KEY`/legacy alias, `PLATFORM_ADMIN_USER_IDS`.
+  - [x] `SupabaseJwtVerifier`: cached remote JWKS (injectable resolver), alg/iss/aud checks, `sub` required, `user_metadata` ignored for authz, redacted errors (`src/server/supabase-auth.ts`).
+  - [x] `createSupabaseStudioAuthenticator`: Bearer extraction, tenant resolution via `tenant_members` in a user-context tx, personal tenant provisioning, admin allowlist → `isAdmin`, 401/403/503 mapping.
+  - [x] Wire into Studio/CLI startup (`scripts/studio.ts` when `SUPABASE_AUTH_ENABLED=true`); public Studio fails closed without Supabase config; shared-token mode stays local-admin only.
+  - [x] Hermetic tests with local ES256 keypair + injected JWKS: valid, expired, wrong alg/iss/aud, missing sub, `user_metadata` ignored, invalid tenant 403, outage 503, tenant resolver context/provisioning (`tests/supabase-auth.test.ts`).
+
+- [ ] **L9.5 Postgres Gmail account store and OAuth state persistence**
+  - [ ] Async account-store interface; keep JSON store for local-admin; add `PostgresGmailAccountStore` (tenant-scoped, tokens stay AES-256-GCM `enc:v1:` via existing `TokenCipher`).
+  - [ ] Convert Studio account call sites and `local-data.ts` disconnect to await the account store; account selection resolves tenant + account and verifies account belongs to tenant.
+  - [ ] `oauth_states` table (state hash, user, tenant, account, PKCE verifier, redirect URI, expiry, consumed_at); `/auth/google/callback` binds the new account to the initiating user/tenant; single-use + expiry enforced.
+  - [ ] Tests: account binding, quota interaction, state reuse/expiry rejection, disconnect purge.
+
+- [ ] **L9.6 Signed internal trigger endpoint**
+  - [ ] `InternalJobAuth` mirroring nexestate: constant-time `CRON_SECRET` via `x-cron-secret` or Bearer, or verified allowlisted-admin Supabase JWT; wire to the internal/manual cleanup trigger route; document `CRON_SECRET`.
+  - [ ] Tests: wrong/missing secret, admin JWT allow/deny, constant-time comparison behavior.
+
+- [ ] **L9.7 TOTP (post-core)**
+  - [ ] `user_two_factors` table + RLS (`user_id = current_user_id()`), mirroring nexestate migration 016 (`secret_encrypted`, status, recovery codes, failed attempts/lock, `last_totp_step`).
+  - [ ] `TwoFactorService` port: `otplib`, AES-256-GCM secret encryption keyed from `TWO_FACTOR_SECRET` (production fail-closed if unset/default), scrypt recovery code hashes, lockout 5 attempts/15 min, replay prevention, signed post-2FA grant JWT (`TWO_FACTOR_ISSUER`, `TWO_FACTOR_GRANT_TTL_SECONDS`).
+  - [ ] Gate in Studio request pipeline/authenticator (2FA-enabled user without valid grant gets restricted/401); enrollment + verify + recovery endpoints; dashboard UI follow-up.
+  - [ ] Tests: enrollment, verify, recovery codes, lockout, replay, grant expiry, production secret guard.
+
+- [ ] **L9.8 Docs, capability evidence, and CI**
+  - [ ] `docs/supabase.md` (roles/pooler URLs, env table, migrations, RLS model, service boundary, local Supabase smoke); update `docs/authentication.md`, `docs/postgres-store.md`, `SECURITY.md`, `CONFIGURATION.md`, `.env.example`, `ARCHITECTURE.md`, `docs/limitations.md`.
+  - [ ] README core-capability bullet + `docs/capability-evidence.json` entry so `npm run docs:check` covers the Supabase auth/RLS boundary.
+  - [ ] Extend CI `postgres-integration` for migration/role/RLS tests as `agent_forge_app`; run `npm run check`, `npm run lint`, `npm run format:check`, `npm run coverage:check`, `npm run test:postgres`.
+  - [ ] Tick off L9 slices and update Phase 2 cross-links as each slice lands.
 
 ---
 
 ## 3. Phase 2 — Backend/platform (Vercel + Supabase, 1-user production)
 
 - [ ] Convert backend to stateless Vercel handlers (no in-process scheduler/SSE state, no local `data/` writes). Manual trigger only.
-- [ ] Supabase Postgres + RLS; migrations; service-role only in trusted server paths.
-- [ ] Supabase Auth; bind Gmail account to user; protect every route; signed internal trigger endpoint.
+- [ ] Supabase Postgres + RLS; migrations; service-role only in trusted server paths — delivered by L9.1–L9.3.
+- [ ] Supabase Auth; bind Gmail account to user; protect every route; signed internal trigger endpoint — delivered by L9.2 and L9.4–L9.6 (TOTP: L9.7).
 - [ ] Vercel/Supabase/HF secrets in env; encrypt Gmail refresh tokens at rest; redact logs/events.
 - [ ] HF Inference Endpoint (`Qwen/Qwen2.5-3B-Instruct` or validated 3B) with OpenAI-compatible chat, timeout/rate/spend cap.
 - [ ] Gmail OAuth prod config (HTTPS Vercel redirect URI, consent screen, test-user/verification, minimal scopes).

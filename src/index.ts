@@ -15,6 +15,7 @@ export * from "./core/llm-client.js";
 export * from "./core/agent-loop.js";
 export * from "./core/tracing/index.js";
 export * from "./tools/gmail/index.js";
+export * from "./tools/mcp/index.js";
 export * from "./agents/gmail-assistant/index.js";
 export * from "./server/index.js";
 export * from "./evals/index.js";
