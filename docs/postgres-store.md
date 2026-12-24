@@ -6,18 +6,14 @@ implements the same async `TriageStore` contract as `SqliteTriageStore` and
 
 ## Schema & migrations
 
-- Embedded, versioned migrations live in
-  `src/agents/gmail-assistant/storage/postgres-migrations.ts`
-  (`0001_triage_store`): `processed_messages`, `checkpoints`, `triage_runs`,
-  `run_events` (with `event_seq BIGSERIAL` for SSE tailing), indexes, and an
-  `agent_forge_schema_migrations` tracking table.
-- `PostgresTriageStore.init()` applies pending migrations automatically
-  (`autoMigrate: true` default), protected by a Postgres advisory transaction
-  lock so concurrent instances do not race.
-- Each query enforces `tenant_id = $n` and validates tenant IDs with the shared
-  `isValidTenantId` pattern. Postgres RLS policies + Supabase Auth wiring remain
-  Phase 2 (L9 / Supabase platform); do not expose this store via PostgREST
-  directly without RLS.
+- Canonical SQL lives in `supabase/migrations/*.sql` (L9.1); run via
+  `npm run db:migrate` / `db:status` (checksum tracking, advisory lock,
+  `lock_timeout`, `--to`). See [supabase.md](./supabase.md).
+- `PostgresTriageStore.autoMigrate` defaults to **off**; apply migrations from a
+  deploy/script step using `MIGRATION_DATABASE_URL`/`DIRECT_URL`. A schema with
+  `tenant_id` + `account_id` dimensions and RLS policies is provided; the store
+  currently uses legacy single-dimension calls (`account_id = tenant_id`) until
+  the scoped `TriageScope` store lands (L9.3).
 
 ## Configuration
 

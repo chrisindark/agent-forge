@@ -1,146 +1,156 @@
 /**
- * Postgres schema migrations for TriageStore (L8).
+ * L9 migration runner (ADR 0005 D3).
  *
- * Migrations are embedded (no external files) so the built package and tests
- * can apply them without filesystem assumptions. They are idempotent and
- * tracked in `agent_forge_schema_migrations`.
+ * Canonical SQL lives in `supabase/migrations/*.sql`. The runner tracks
+ * checksums in `agent_forge_schema_migrations`, takes a transaction advisory
+ * lock, sets a lock timeout, and supports status/drift detection and `--to`.
+ * `PostgresTriageStore.autoMigrate` is off by default; run migrations from a
+ * deployment/script step using the direct/session connection.
  */
-import type { Pool, PoolClient } from "pg";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import type { Pool } from "pg";
 
 export interface PostgresMigration {
   id: string;
+  path: string;
   sql: string;
+  checksum: string;
 }
 
-export const POSTGRES_MIGRATIONS: readonly PostgresMigration[] = [
-  {
-    id: "0001_triage_store",
-    sql: `
-      CREATE TABLE IF NOT EXISTS processed_messages (
-        tenant_id TEXT NOT NULL,
-        message_id TEXT NOT NULL,
-        thread_id TEXT NOT NULL,
-        run_id TEXT,
-        subject TEXT,
-        sender TEXT,
-        received_at TEXT,
-        category TEXT NOT NULL,
-        importance TEXT NOT NULL,
-        urgency TEXT NOT NULL,
-        action_required BOOLEAN NOT NULL,
-        suggested_action TEXT,
-        confidence DOUBLE PRECISION NOT NULL,
-        labels_applied JSONB NOT NULL DEFAULT '[]'::jsonb,
-        labels_removed JSONB NOT NULL DEFAULT '[]'::jsonb,
-        retained_in_inbox BOOLEAN NOT NULL,
-        status TEXT NOT NULL,
-        processed_at TEXT NOT NULL,
-        error TEXT,
-        PRIMARY KEY (tenant_id, message_id)
-      );
+export interface PostgresMigrationStatus {
+  applied: Array<{ id: string; checksum: string; appliedAt?: string }>;
+  pending: string[];
+  drift: Array<{ id: string; expected: string; recorded: string }>;
+}
 
-      CREATE TABLE IF NOT EXISTS checkpoints (
-        tenant_id TEXT NOT NULL,
-        query TEXT NOT NULL,
-        page_token TEXT,
-        next_page_token TEXT,
-        total_processed INTEGER NOT NULL DEFAULT 0,
-        last_message_date TEXT,
-        updated_at TEXT NOT NULL,
-        PRIMARY KEY (tenant_id, query)
-      );
+export function defaultMigrationsDir(): string {
+  return resolve(
+    process.env.AGENT_FORGE_MIGRATIONS_DIR ?? resolve(process.cwd(), "supabase/migrations"),
+  );
+}
 
-      CREATE TABLE IF NOT EXISTS triage_runs (
-        run_id TEXT NOT NULL PRIMARY KEY,
-        tenant_id TEXT NOT NULL,
-        command TEXT NOT NULL,
-        query TEXT,
-        dry_run BOOLEAN NOT NULL,
-        allow_archiving BOOLEAN NOT NULL,
-        total_scanned INTEGER NOT NULL DEFAULT 0,
-        total_processed INTEGER NOT NULL DEFAULT 0,
-        total_skipped INTEGER NOT NULL DEFAULT 0,
-        status TEXT NOT NULL,
-        error TEXT,
-        started_at TEXT NOT NULL,
-        finished_at TEXT,
-        duration_ms INTEGER,
-        parent_run_id TEXT,
-        steps INTEGER,
-        total_tokens INTEGER,
-        estimated_cost_usd DOUBLE PRECISION,
-        error_kind TEXT
-      );
+export function loadPostgresMigrations(dir: string = defaultMigrationsDir()): PostgresMigration[] {
+  const files = readdirSync(dir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+  return files.map((file) => {
+    const path = resolve(dir, file);
+    const sql = readFileSync(path, "utf8");
+    return {
+      id: file.replace(/\.sql$/, ""),
+      path,
+      sql,
+      checksum: createHash("sha256").update(sql).digest("hex"),
+    };
+  });
+}
 
-      CREATE TABLE IF NOT EXISTS run_events (
-        event_seq BIGSERIAL PRIMARY KEY,
-        event_id TEXT NOT NULL UNIQUE,
-        run_id TEXT NOT NULL,
-        parent_run_id TEXT,
-        seq INTEGER NOT NULL,
-        ts TEXT NOT NULL,
-        level TEXT NOT NULL,
-        source TEXT NOT NULL,
-        type TEXT NOT NULL,
-        agent TEXT,
-        tenant_id TEXT,
-        data_json TEXT NOT NULL,
-        CONSTRAINT run_events_run_seq_unique UNIQUE (run_id, seq)
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_processed_messages_tenant_status
-        ON processed_messages (tenant_id, status);
-      CREATE INDEX IF NOT EXISTS idx_processed_messages_tenant_category
-        ON processed_messages (tenant_id, category);
-      CREATE INDEX IF NOT EXISTS idx_processed_messages_tenant_processed_at
-        ON processed_messages (tenant_id, processed_at);
-      CREATE INDEX IF NOT EXISTS idx_processed_messages_tenant_run_id
-        ON processed_messages (tenant_id, run_id);
-      CREATE INDEX IF NOT EXISTS idx_triage_runs_tenant_started
-        ON triage_runs (tenant_id, started_at);
-      CREATE INDEX IF NOT EXISTS idx_run_events_tenant_seq
-        ON run_events (tenant_id, event_seq);
-      CREATE INDEX IF NOT EXISTS idx_run_events_ts
-        ON run_events (ts);
-      CREATE INDEX IF NOT EXISTS idx_run_events_parent
-        ON run_events (parent_run_id);
-    `,
-  },
-];
-
-type Queryable = Pick<Pool, "query"> | Pick<PoolClient, "query">;
-
-export async function runPostgresMigrations(pool: Pool): Promise<string[]> {
+export async function getPostgresMigrationStatus(
+  pool: Pool,
+  opts?: { migrationsDir?: string },
+): Promise<PostgresMigrationStatus> {
+  const migrations = loadPostgresMigrations(opts?.migrationsDir);
   const client = await pool.connect();
   try {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS agent_forge_schema_migrations (
+        id TEXT PRIMARY KEY,
+        checksum TEXT NOT NULL,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    const rows = await client.query<{ id: string; checksum: string; applied_at: Date | string }>(
+      "SELECT id, checksum, applied_at FROM agent_forge_schema_migrations ORDER BY id",
+    );
+    const applied = rows.rows.map((r) => ({
+      id: r.id,
+      checksum: r.checksum,
+      appliedAt: r.applied_at instanceof Date ? r.applied_at.toISOString() : String(r.applied_at),
+    }));
+    const byId = new Map(applied.map((a) => [a.id, a]));
+    const drift = migrations
+      .filter((m) => byId.has(m.id) && byId.get(m.id)!.checksum !== m.checksum)
+      .map((m) => ({
+        id: m.id,
+        expected: m.checksum,
+        recorded: byId.get(m.id)!.checksum,
+      }));
+    return {
+      applied,
+      pending: migrations.filter((m) => !byId.has(m.id)).map((m) => m.id),
+      drift,
+    };
+  } finally {
+    client.release();
+  }
+}
+
+export async function runPostgresMigrations(
+  pool: Pool,
+  opts?: { migrationsDir?: string; to?: string },
+): Promise<{ applied: string[]; skipped: string[] }> {
+  const migrations = loadPostgresMigrations(opts?.migrationsDir);
+  if (opts?.to && !migrations.some((m) => m.id === opts.to)) {
+    throw new Error(
+      `Unknown migration target "${opts.to}". Known: ${migrations.map((m) => m.id).join(", ")}`,
+    );
+  }
+  const client = await pool.connect();
+  const applied: string[] = [];
+  const skipped: string[] = [];
+  try {
     await client.query("BEGIN");
+    await client.query("SET LOCAL lock_timeout = '10s'");
     await client.query("SELECT pg_advisory_xact_lock(hashtext('agent_forge_schema_migrations'))");
     await client.query(`
       CREATE TABLE IF NOT EXISTS agent_forge_schema_migrations (
         id TEXT PRIMARY KEY,
+        checksum TEXT NOT NULL,
         applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `);
-    const appliedResult = await client.query<{ id: string }>(
-      "SELECT id FROM agent_forge_schema_migrations",
+    const existing = await client.query<{ id: string; checksum: string }>(
+      "SELECT id, checksum FROM agent_forge_schema_migrations",
     );
-    const applied = new Set(appliedResult.rows.map((row) => row.id));
-    const newlyApplied: string[] = [];
-    for (const migration of POSTGRES_MIGRATIONS) {
-      if (applied.has(migration.id)) continue;
+    const byId = new Map(existing.rows.map((r) => [r.id, r.checksum]));
+
+    // Drift detection: applied migration checksums must match the canonical files.
+    for (const migration of migrations) {
+      const recorded = byId.get(migration.id);
+      if (recorded !== undefined && recorded !== migration.checksum) {
+        throw new Error(
+          `Migration checksum drift for "${migration.id}": applied ${recorded.slice(0, 12)} != file ${migration.checksum.slice(0, 12)}. Create a new migration instead of editing applied SQL.`,
+        );
+      }
+    }
+
+    for (const migration of migrations) {
+      if (byId.has(migration.id)) {
+        skipped.push(migration.id);
+        continue;
+      }
       await client.query(migration.sql);
-      await client.query("INSERT INTO agent_forge_schema_migrations (id) VALUES ($1)", [
-        migration.id,
-      ]);
-      newlyApplied.push(migration.id);
+      await client.query(
+        "INSERT INTO agent_forge_schema_migrations (id, checksum) VALUES ($1, $2)",
+        [migration.id, migration.checksum],
+      );
+      applied.push(migration.id);
+      if (opts?.to && migration.id === opts.to) break;
+      if (opts?.to) {
+        const targetIndex = migrations.findIndex((m) => m.id === opts.to);
+        const currentIndex = migrations.findIndex((m) => m.id === migration.id);
+        if (currentIndex >= targetIndex) break;
+      }
     }
     await client.query("COMMIT");
-    return newlyApplied;
+    return { applied, skipped };
   } catch (err) {
     try {
       await client.query("ROLLBACK");
     } catch {
-      // Ignore rollback failures; surface the original error.
+      // Ignore rollback failure.
     }
     throw err;
   } finally {
@@ -148,24 +158,43 @@ export async function runPostgresMigrations(pool: Pool): Promise<string[]> {
   }
 }
 
-/** Applies migrations using an existing client/queryable (for tests/tools). */
-export async function withPostgresMigrationLock(
-  queryable: Queryable,
-  fn: () => Promise<void>,
-): Promise<void> {
-  await queryable.query("BEGIN");
-  try {
-    await queryable.query(
-      "SELECT pg_advisory_xact_lock(hashtext('agent_forge_schema_migrations'))",
-    );
-    await fn();
-    await queryable.query("COMMIT");
-  } catch (err) {
-    try {
-      await queryable.query("ROLLBACK");
-    } catch {
-      // Ignore rollback failure.
-    }
-    throw err;
+const WEAK_PASSWORDS = new Set([
+  "password",
+  "postgres",
+  "changeme",
+  "admin",
+  "agent_forge",
+  "agent_forge_app",
+]);
+
+export function validateAppRolePassword(
+  role: string,
+  password: string,
+  opts?: { production?: boolean },
+): void {
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(role)) {
+    throw new Error(`Invalid Postgres role name "${role}".`);
   }
+  if (!password) {
+    throw new Error("APP_DB_PASSWORD is required.");
+  }
+  const lowered = password.toLowerCase();
+  const weak =
+    password.length < 12 || WEAK_PASSWORDS.has(lowered) || lowered === role.toLowerCase();
+  if (weak && opts?.production !== false) {
+    throw new Error(
+      "APP_DB_PASSWORD is weak/default; provide a strong random password (min 12 chars, not a default).",
+    );
+  }
+}
+
+export async function setAppRolePassword(
+  pool: Pool,
+  opts: { role?: string; password?: string; production?: boolean },
+): Promise<void> {
+  const role = (opts.role ?? process.env.APP_DB_ROLE ?? "agent_forge_app").trim();
+  const password = opts.password ?? process.env.APP_DB_PASSWORD ?? "";
+  validateAppRolePassword(role, password, { production: opts.production });
+  const escaped = password.replace(/'/g, "''");
+  await pool.query(`ALTER ROLE ${role} WITH LOGIN PASSWORD '${escaped}'`);
 }

@@ -21,6 +21,24 @@ controls and open gaps are called out separately.
   Legacy plaintext token fields are migrated to encrypted envelopes on load.
   `TokenCipher` is injectable for a KMS/OS-keychain adapter; key rotation and
   OS keychain integration are not implemented yet.
+- **Supabase auth/RLS boundary (L9):** `src/server/supabase-auth.ts`
+  verifies Bearer Supabase JWTs with `jose` (cached remote JWKS via
+  `SUPABASE_URL`/`SUPABASE_JWKS_URL`, ES256/RS256, issuer/audience/expiry, `sub`
+  required, `user_metadata` ignored), resolves tenants from `tenant_members`
+  in a user-context transaction with idempotent personal-tenant provisioning,
+  and grants `isAdmin` only via `PLATFORM_ADMIN_USER_IDS`. Invalid token → 401,
+  missing/invalid tenant → 403, resolver/DB outage → 503. Studio startup wires
+  this when `SUPABASE_AUTH_ENABLED=true`; local shared-token mode stays
+  loopback-only. Canonical SQL (`supabase/migrations/0001-0003`) creates
+  tenants/members/gmail_accounts and tenant+account triage tables, a
+  non-superuser `agent_forge_app` role (`NOBYPASSRLS`, no DDL, migration table
+  unreachable), RLS helpers/policies (`app.current_*` transaction context), and
+  a checksum/advisory-locked migration runner. Docker Postgres tests cover
+  migration idempotency/role attributes, functional RLS isolation, and SQLite
+  parity. Remaining: `PostgresTriageStore` transaction-scoped `TriageScope`
+  wiring (interim runtime must not use `agent_forge_app` until L9.3), hosted
+  Gmail account/OAuth-state storage, signed internal trigger, TOTP, quota
+  enforcement, and hosted handlers/web client. See `docs/supabase.md`.
 - **Local storage risk (L6):** In local dev the AES key sits beside the
   ciphertext in `data/.gmail-token.key` — host/backup compromise decrypts
   tokens; production requires explicit `GMAIL_TOKEN_ENCRYPTION_KEY`. Legacy

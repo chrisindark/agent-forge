@@ -49,6 +49,33 @@ const EnvSchema = z.object({
   STUDIO_AUTH_TOKEN: z.string().default(""),
   /** Optional hard stop on total run tokens. */
   RUN_BUDGET_TOKENS: z.coerce.number().int().positive().default(50_000),
+
+  // Phase 2 / L9 Supabase Postgres + Auth (server-only secrets; never in clients).
+  /** Runtime Postgres connection (Supabase transaction pooler, agent_forge_app role). */
+  DATABASE_URL: z.string().default(""),
+  /** Migration/direct connection (Supabase session pooler/direct port 5432). */
+  MIGRATION_DATABASE_URL: z.string().default(""),
+  /** Vercel/Neon-style direct URL fallback when MIGRATION_DATABASE_URL is unset. */
+  DIRECT_URL: z.string().default(""),
+  APP_DB_ROLE: z.string().default("agent_forge_app"),
+  APP_DB_PASSWORD: z.string().default(""),
+  DATABASE_SSL: z.enum(["disable", "require", "verify-full"]).default("require"),
+  DATABASE_SSL_REJECT_UNAUTHORIZED: z.enum(["true", "false"]).default("true"),
+  DATABASE_SSL_ROOT_CERT: z.string().default(""),
+  PG_POOL_MAX: z.coerce.number().int().positive().default(5),
+  PG_POOL_IDLE_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+  SUPABASE_URL: z.string().default(""),
+  SUPABASE_JWKS_URL: z.string().default(""),
+  SUPABASE_JWT_ISSUER: z.string().default(""),
+  SUPABASE_JWT_AUDIENCE: z.string().default("authenticated"),
+  SUPABASE_JWT_ALGORITHMS: z.string().default("ES256,RS256"),
+  SUPABASE_AUTH_ENABLED: z.enum(["true", "false"]).default("false"),
+  /** Server-only Supabase admin key (never exposed to clients/bundles). */
+  SUPABASE_SECRET_KEY: z.string().default(""),
+  /** Legacy service-role key alias (server-only). */
+  SUPABASE_SERVICE_ROLE_KEY: z.string().default(""),
+  /** Comma-separated Supabase user ids allowed platform-admin access. */
+  PLATFORM_ADMIN_USER_IDS: z.string().default(""),
 });
 
 export type AppConfig = z.infer<typeof EnvSchema>;

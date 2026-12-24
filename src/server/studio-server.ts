@@ -1399,7 +1399,14 @@ export class StudioServer {
       let principal: StudioPrincipal | undefined;
       try {
         principal = await this.authenticator(req);
-      } catch {
+      } catch (err) {
+        const status = (err as { status?: unknown } | null)?.status;
+        if (status === 503) {
+          throw new StudioHttpError(503, "Authentication service is temporarily unavailable.");
+        }
+        if (status === 403) {
+          throw new StudioHttpError(403, "Studio session is not authorized for any tenant.");
+        }
         principal = undefined;
       }
       if (!principal || typeof principal.userId !== "string" || !principal.userId.trim()) {

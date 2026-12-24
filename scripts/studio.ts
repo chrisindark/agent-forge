@@ -11,12 +11,51 @@
  *   STUDIO_AUTH_TOKEN=… npm run studio   # require a bearer token / cookie
  */
 import "dotenv/config";
+import { Pool } from "pg";
+import { loadConfig } from "../src/core/config.js";
 import { createStudioServer } from "../src/server/studio-server.js";
+import {
+  createSupabaseStudioAuthenticator,
+  createSupabaseTenantResolver,
+} from "../src/server/supabase-auth.js";
+import type { StudioAuthenticator } from "../src/server/types.js";
 import { redactText } from "../src/core/redact.js";
 
 async function main(): Promise<void> {
   const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
-  const server = createStudioServer({ port });
+  const config = loadConfig();
+  let supabasePool: Pool | undefined;
+  let authenticator: StudioAuthenticator | undefined;
+  if (config.SUPABASE_AUTH_ENABLED === "true") {
+    if (!config.DATABASE_URL) {
+      throw new Error(
+        "DATABASE_URL is required when SUPABASE_AUTH_ENABLED=true (server-only agent_forge_app pooler URL).",
+      );
+    }
+    supabasePool = new Pool({
+      connectionString: config.DATABASE_URL,
+      max: config.PG_POOL_MAX,
+      idleTimeoutMillis: config.PG_POOL_IDLE_TIMEOUT_MS,
+    });
+    authenticator = createSupabaseStudioAuthenticator({
+      supabaseUrl: config.SUPABASE_URL || undefined,
+      jwksUrl: config.SUPABASE_JWKS_URL || undefined,
+      issuer: config.SUPABASE_JWT_ISSUER || undefined,
+      audience: config.SUPABASE_JWT_AUDIENCE,
+      algorithms: config.SUPABASE_JWT_ALGORITHMS.split(",")
+        .map((a) => a.trim())
+        .filter(Boolean),
+      adminUserIds: config.PLATFORM_ADMIN_USER_IDS.split(",")
+        .map((id) => id.trim())
+        .filter(Boolean),
+      resolveTenantIds: createSupabaseTenantResolver(supabasePool),
+    });
+  }
+  const server = createStudioServer({
+    port,
+    config,
+    ...(authenticator ? { authenticator } : {}),
+  });
 
   const { url } = await server.start();
 
@@ -47,6 +86,7 @@ async function main(): Promise<void> {
   const cleanup = async (): Promise<void> => {
     console.log("\nShutting down Studio Server...");
     await server.stop();
+    if (supabasePool) await supabasePool.end();
     process.exit(0);
   };
 
